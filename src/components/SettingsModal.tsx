@@ -1,6 +1,6 @@
 import { Globe, X } from 'lucide-react';
 import {
-  isElectronRuntime,
+  isDesktopRuntime,
   type AgentSettings,
   type AppLanguage,
 } from '../services/agentBridge';
@@ -10,7 +10,6 @@ interface SettingsModalProps {
   open: boolean;
   settings: AgentSettings;
   onUpdate: (patch: Partial<AgentSettings>) => void;
-  onResetApprovals: () => void;
   onClose: () => void;
   t: Translations;
 }
@@ -19,13 +18,12 @@ export function SettingsModal({
   open,
   settings,
   onUpdate,
-  onResetApprovals,
   onClose,
   t,
 }: SettingsModalProps) {
   if (!open) return null;
 
-  const isElectron = isElectronRuntime();
+  const isDesktop = isDesktopRuntime();
 
   return (
     <div
@@ -43,7 +41,7 @@ export function SettingsModal({
           <div>
             <h2 className="text-[15px] font-semibold text-slate-100">{t.settingsTitle}</h2>
             <p className="text-[12px] text-slate-400">
-              {t.runtimeLabel}: {isElectron ? t.runtimeElectron : t.runtimePreview}
+              {t.runtimeLabel}: {isDesktop ? t.runtimeDesktop : t.runtimePreview}
             </p>
           </div>
           <button
@@ -153,6 +151,9 @@ export function SettingsModal({
                 onChange={(e) => onUpdate({ museCliPath: e.target.value })}
                 className="w-full rounded-lg border border-slate-700/60 bg-slate-950/75 px-3 py-2 font-mono text-[11.5px] text-slate-200 focus:border-cyan-400/60 focus:outline-none"
               />
+              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                Muse runs headless with its sandbox enabled. This UI does not show Muse's interactive approval prompts.
+              </p>
             </div>
 
             {/* OpenCode CLI Path */}
@@ -170,6 +171,9 @@ export function SettingsModal({
                 onChange={(e) => onUpdate({ openCodeCliPath: e.target.value })}
                 className="w-full rounded-lg border border-slate-700/60 bg-slate-950/75 px-3 py-2 font-mono text-[11.5px] text-slate-200 focus:border-emerald-400/60 focus:outline-none"
               />
+              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                OpenCode runs with its own CLI permissions. Prompts requiring interactive approval are not surfaced here.
+              </p>
             </div>
 
             {/* OpenCode Custom / Local Endpoint */}
@@ -184,22 +188,25 @@ export function SettingsModal({
                 id="opencode-endpoint"
                 type="text"
                 value={settings.openCodeEndpoint}
+                placeholder="http://localhost:11434/v1"
                 onChange={(e) => onUpdate({ openCodeEndpoint: e.target.value })}
                 className="w-full rounded-lg border border-slate-700/60 bg-slate-950/75 px-3 py-2 font-mono text-[11.5px] text-slate-200 focus:border-emerald-400/60 focus:outline-none"
               />
             </div>
-          </div>
 
-          {/* Reset Approve All */}
-          <div className="flex items-center justify-between border-t border-slate-700/45 pt-3.5">
-            <span className="text-[12px] text-slate-400">{t.resetApprovalsLabel}</span>
-            <button
-              type="button"
-              onClick={onResetApprovals}
-              className="rounded-md border border-slate-700/70 bg-slate-900/75 px-2.5 py-1 text-[11.5px] font-medium text-slate-200 transition-colors hover:border-amber-400/45 hover:text-amber-200"
-            >
-              {t.resetBtn}
-            </button>
+            <div>
+              <label htmlFor="opencode-model" className="mb-1 block text-[12px] font-medium text-slate-200">
+                Custom / Local Model ID
+              </label>
+              <input
+                id="opencode-model"
+                type="text"
+                value={settings.openCodeModel}
+                placeholder="Enter a model provided by your endpoint"
+                onChange={(e) => onUpdate({ openCodeModel: e.target.value })}
+                className="w-full rounded-lg border border-slate-700/60 bg-slate-950/75 px-3 py-2 font-mono text-[11.5px] text-slate-200 focus:border-emerald-400/60 focus:outline-none"
+              />
+            </div>
           </div>
         </div>
       </div>

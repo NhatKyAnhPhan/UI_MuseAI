@@ -25,11 +25,12 @@ import { MuseLogo } from './MuseLogo';
 interface TitlebarProps {
   workspace: string;
   onSelectWorkspace: () => void;
+  onOpenWorkspace: () => void;
   engine: AgentEngine;
   onEngineChange: (engine: AgentEngine) => void;
   mode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
-  usage: TokenUsage;
+  usage: TokenUsage | null;
   openCodeStatus: OpenCodeStatus;
   isRefreshingStatus: boolean;
   onRefreshStatus: () => void;
@@ -44,6 +45,7 @@ interface TitlebarProps {
 export function Titlebar({
   workspace,
   onSelectWorkspace,
+  onOpenWorkspace,
   engine,
   onEngineChange,
   mode,
@@ -60,16 +62,6 @@ export function Titlebar({
   t,
 }: TitlebarProps) {
   const isMuse = engine === 'muse';
-  const remaining = Math.max(0, usage.total - usage.used);
-  const pctRemaining = usage.total > 0 ? Math.min(100, (remaining / usage.total) * 100) : 0;
-
-  const barColor =
-    pctRemaining < 15
-      ? 'from-rose-500 to-amber-400'
-      : pctRemaining < 35
-      ? 'from-amber-400 to-cyan-400'
-      : 'from-cyan-400 to-violet-400';
-
   const topHairline = isMuse
     ? 'from-cyan-400/30 via-violet-400/35 to-cyan-400/20'
     : 'from-emerald-400/30 via-slate-400/30 to-emerald-400/20';
@@ -123,8 +115,8 @@ export function Titlebar({
           </button>
           <button
             type="button"
-            onClick={onSelectWorkspace}
-            title={t.browseFolder}
+            onClick={onOpenWorkspace}
+            title={workspace ? 'Open project folder in File Explorer' : t.browseFolder}
             aria-label={t.browseFolder}
             className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
               isMuse ? 'hover:text-cyan-300' : 'hover:text-emerald-300'
@@ -142,18 +134,18 @@ export function Titlebar({
           <button
             type="button"
             onClick={onRefreshStatus}
-            title={`${t.quotaTooltip} (${usage.resetDate})`}
+            title="Actual token usage reported by Muse Code. Subscription quota is not estimated here."
             className="hidden items-center gap-2 rounded-md border border-slate-700/45 bg-slate-900/55 px-2.5 py-1 transition-colors hover:border-cyan-400/40 hover:bg-slate-800/65 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400 xl:flex"
           >
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] leading-none tabular-nums">
-                <span className="text-slate-200">{formatTokenCount(remaining)}</span>
-                <span className="text-slate-500">/ {formatTokenCount(usage.total)} {t.tokensLabel}</span>
+                <span className="text-slate-200">{usage ? formatTokenCount(usage.used) : '—'}</span>
+                <span className="text-slate-500">{usage ? 'actual tokens this turn' : 'no Muse usage reported'}</span>
               </div>
               <div className="h-1 w-28 overflow-hidden rounded-full bg-slate-800">
                 <div
-                  className={`h-full rounded-full bg-gradient-to-r ${barColor} transition-all duration-300`}
-                  style={{ width: `${pctRemaining}%` }}
+                  className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all duration-300"
+                  style={{ width: usage ? '100%' : '0%' }}
                 />
               </div>
             </div>
@@ -173,15 +165,15 @@ export function Titlebar({
             <div className="flex flex-col items-start gap-0.5 leading-none">
               <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-slate-200">
                 <Cpu className="h-2.5 w-2.5 text-emerald-400" />
-                <span>{openCodeStatus.model}</span>
+                <span>{openCodeStatus.model ?? 'OpenCode · no usage yet'}</span>
               </div>
               <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 tabular-nums">
-                <span>{openCodeStatus.provider}</span>
+                <span>{openCodeStatus.provider ?? 'CLI-reported telemetry'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-emerald-300">
-                  {mode === 'custom_local'
-                    ? `$0.00 (${t.localFree})`
-                    : `${formatUsd(openCodeStatus.estimatedCostUsd)} ${t.estLabel}`}
+                  {openCodeStatus.reportedCostUsd === null
+                    ? 'cost unavailable'
+                    : `${formatUsd(openCodeStatus.reportedCostUsd)} CLI-reported`}
                 </span>
               </div>
             </div>

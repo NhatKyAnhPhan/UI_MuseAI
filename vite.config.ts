@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Tauri loads the production page from its app protocol, so bundled assets
+    // need relative URLs instead of root-relative /assets/... paths.
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -41,10 +44,10 @@ export default defineConfig(() => {
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      host: '127.0.0.1',
+      port: 3000,
     },
   };
 });

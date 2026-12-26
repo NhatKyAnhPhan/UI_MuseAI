@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, FolderGit2, Paperclip, Sparkles, Terminal } from 'lucide-react';
-import { ApprovalCard } from './components/ApprovalCard';
 import { Composer } from './components/Composer';
 import { ExecutionLogAccordion } from './components/ExecutionLogAccordion';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -14,15 +13,12 @@ import {
   agentBridge,
   DEFAULT_SETTINGS,
   formatUsd,
-  getInitialRawLogs,
-  getInitialSessions,
   getModeLabel,
   normalizeModeForEngine,
   type AgentEngine,
   type AgentMode,
   type AgentSession,
   type AgentSettings,
-  type ApprovalAction,
   type ChatMessage,
   type ExecutionStatus,
   type OpenCodeStatus,
@@ -31,20 +27,33 @@ import {
 } from './services/agentBridge';
 import { formatShortTime } from './utils/formatters';
 
-const STORAGE_SESSIONS_KEY = 'muse_studio_sessions_v2';
-const STORAGE_SETTINGS_KEY = 'muse_studio_settings_v2';
+const STORAGE_SESSIONS_KEY = 'muse_studio_sessions_v3';
+const STORAGE_SETTINGS_KEY = 'muse_studio_settings_v3';
+
+function makeSession(workspace = '', engine: AgentEngine = 'muse', mode: AgentMode = 'wonder_full'): AgentSession {
+  return {
+    id: `session_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    title: 'New session',
+    workspace,
+    updatedAt: new Date().toISOString(),
+    engine,
+    mode,
+    messages: [],
+    modifiedFiles: [],
+  };
+}
 
 function loadSavedSessions(): AgentSession[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_SESSIONS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as AgentSession[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch {
     // Ignore storage read issues
   }
-  return getInitialSessions();
+  return [];
 }
 
 function loadSavedSettings(): AgentSettings {
@@ -60,27 +69,24 @@ function loadSavedSettings(): AgentSettings {
 }
 
 export default function App() {
-  const [sessions, setSessions] = useState<AgentSession[]>(loadSavedSessions);
-  const [activeSessionId, setActiveSessionId] = useState<string>(
-    () => loadSavedSessions()[0]?.id ?? 'sess_auth_refactor'
-  );
-  const [rawLogs, setRawLogs] = useState<RawLogEntry[]>(getInitialRawLogs);
+  const [sessions, setSessions] = useState<AgentSession[]>(() => {
+    const saved = loadSavedSessions();
+    return saved.length > 0 ? saved : [makeSession()];
+  });
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => loadSavedSessions()[0]?.id ?? '');
+  const [rawLogs, setRawLogs] = useState<RawLogEntry[]>([]);
   const [settings, setSettings] = useState<AgentSettings>(loadSavedSettings);
-  const [activeEngine, setActiveEngine] = useState<AgentEngine>('muse');
+  const [activeEngine, setActiveEngine] = useState<AgentEngine>(() => settings.defaultEngine);
   const [modeByEngine, setModeByEngine] = useState<Record<AgentEngine, AgentMode>>({
-    muse: 'wonder_full',
-    opencode: 'default',
+    muse: settings.defaultMuseMode,
+    opencode: settings.defaultOpenCodeMode,
   });
-  const [usage, setUsage] = useState<TokenUsage>({
-    used: 157_500_000,
-    total: 1_000_000_000,
-    resetDate: 'Jan 1, 2027',
-  });
+  const [usage, setUsage] = useState<TokenUsage | null>(null);
   const [openCodeStatus, setOpenCodeStatus] = useState<OpenCodeStatus>({
-    model: 'claude-sonnet-4',
-    provider: 'OpenRouter',
-    estimatedCostUsd: 0.42,
-    sessionTokens: 13_280,
+    model: null,
+    provider: null,
+    reportedCostUsd: null,
+    sessionTokens: null,
   });
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [statusBySession, setStatusBySession] = useState<Record<string, ExecutionStatus>>({});
@@ -159,8 +165,7 @@ export default function App() {
 
   // Initial status fetch via unified bridge
   useEffect(() => {
-    agentBridge.getUsage().then(setUsage).catch(() => {});
-    agentBridge.getOpenCodeStatus('default').then(setOpenCodeStatus).catch(() => {});
+    agentBridge.getOpenCodeStatus().then(setOpenCodeStatus).catch(() => {});
   }, []);
 
   // Subscribe to agentBridge IPC events
@@ -174,12 +179,32 @@ export default function App() {
           }));
           break;
 
-        case 'usage_updated':
-          setUsage(event.usage);
-          break;
-
         case 'opencode_status_updated':
           setOpenCodeStatus(event.status);
+          break;
+
+        case 'session_linked':
+          setSessions((prev) => prev.map((session) =>
+            session.id === event.sessionId ? { ...session, cliSessionId: event.cliSessionId } : session
+          ));
+          break;
+
+        case 'message_usage':
+          setSessions((prev) => prev.map((session) => session.id !== event.sessionId ? session : {
+            ...session,
+            messages: session.messages.map((message) => message.id === event.messageId
+              ? { ...message, tokensUsed: event.tokensUsed }
+              : message),
+          }));
+          if (event.sessionId === activeSessionId) {
+            setUsage({ used: event.tokensUsed });
+          }
+          break;
+
+        case 'files_updated':
+          setSessions((prev) => prev.map((session) => session.id === event.sessionId
+            ? { ...session, modifiedFiles: event.files }
+            : session));
           break;
 
         case 'message_start':
@@ -216,36 +241,6 @@ export default function App() {
                 messages: sess.messages.map((m) =>
                   m.id === event.messageId
                     ? { ...m, logs: [...(m.logs ?? []), event.step] }
-                    : m
-                ),
-              };
-            })
-          );
-          break;
-
-        case 'approval_required':
-          setSessions((prev) =>
-            prev.map((sess) => {
-              if (sess.id !== event.sessionId) return sess;
-              return {
-                ...sess,
-                messages: sess.messages.map((m) =>
-                  m.id === event.messageId ? { ...m, approval: event.approval } : m
-                ),
-              };
-            })
-          );
-          break;
-
-        case 'approval_resolved':
-          setSessions((prev) =>
-            prev.map((sess) => {
-              if (sess.id !== event.sessionId) return sess;
-              return {
-                ...sess,
-                messages: sess.messages.map((m) =>
-                  m.id === event.messageId && m.approval?.id === event.requestId
-                    ? { ...m, approval: { ...m.approval, status: event.status } }
                     : m
                 ),
               };
@@ -301,27 +296,15 @@ export default function App() {
       setRawLogs((prev) => [...prev.slice(-199), entry]);
     });
 
-    const unsubFiles = agentBridge.onFileChanged(({ sessionId, ...file }) => {
-      setSessions((prev) =>
-        prev.map((sess) => {
-          if (sess.id !== sessionId) return sess;
-          const exists = sess.modifiedFiles.some((f) => f.path === file.path);
-          return {
-            ...sess,
-            modifiedFiles: exists
-              ? sess.modifiedFiles.map((f) => (f.path === file.path ? file : f))
-              : [file, ...sess.modifiedFiles],
-          };
-        })
-      );
-    });
-
     return () => {
       unsubStream();
       unsubRaw();
-      unsubFiles();
     };
   }, [settings.language]);
+
+  useEffect(() => {
+    if (!activeSessionId && sessions[0]) setActiveSessionId(sessions[0].id);
+  }, [activeSessionId, sessions]);
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -336,6 +319,11 @@ export default function App() {
         ...prev,
         [target.engine]: normalizeModeForEngine(target.engine, target.mode),
       }));
+      if (target.workspace) {
+        void agentBridge.getWorkspaceChanges(target.workspace).then((files) => {
+          setSessions((prev) => prev.map((session) => session.id === target.id ? { ...session, modifiedFiles: files } : session));
+        }).catch((error) => showToast(error instanceof Error ? error.message : String(error)));
+      }
     }
   };
 
@@ -343,8 +331,7 @@ export default function App() {
     if (nextEngine === activeEngine) return;
     setActiveEngine(nextEngine);
     if (nextEngine === 'opencode') {
-      const m = modeByEngine.opencode === 'custom_local' ? 'custom_local' : 'default';
-      agentBridge.getOpenCodeStatus(m).then(setOpenCodeStatus).catch(() => {});
+      agentBridge.getOpenCodeStatus().then(setOpenCodeStatus).catch(() => {});
     }
     showToast(`${t.toastEngineSwitched} ${nextEngine === 'opencode' ? 'OpenCode' : 'Meta Muse'}`);
   };
@@ -353,49 +340,62 @@ export default function App() {
     const normalized = normalizeModeForEngine(activeEngine, mode);
     setModeByEngine((prev) => ({ ...prev, [activeEngine]: normalized }));
     if (activeEngine === 'opencode') {
-      const ocMode = normalized === 'custom_local' ? 'custom_local' : 'default';
-      agentBridge.getOpenCodeStatus(ocMode).then(setOpenCodeStatus).catch(() => {});
+      agentBridge.getOpenCodeStatus().then(setOpenCodeStatus).catch(() => {});
     }
   };
 
   const handleSelectWorkspace = async () => {
-    const selected = await agentBridge.selectWorkspace();
-    if (!selected || !activeSession) return;
-    setSessions((prev) =>
-      prev.map((s) => (s.id === activeSession.id ? { ...s, workspace: selected } : s))
-    );
-    showToast(`${t.toastWorkspaceSet} ${selected}`);
+    try {
+      const selected = await agentBridge.selectWorkspace();
+      if (!selected) return;
+      if (!activeSession) {
+        const next = makeSession(selected, activeEngine, activeMode);
+        setSessions((prev) => [next, ...prev]);
+        setActiveSessionId(next.id);
+      } else {
+        setSessions((prev) => prev.map((s) => s.id === activeSession.id ? { ...s, workspace: selected } : s));
+      }
+      const files = await agentBridge.getWorkspaceChanges(selected);
+      setSessions((prev) => prev.map((session) => session.workspace === selected ? { ...session, modifiedFiles: files } : session));
+      showToast(`${t.toastWorkspaceSet} ${selected}`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleOpenWorkspace = async () => {
+    if (!activeSession?.workspace) return handleSelectWorkspace();
+    try { await agentBridge.openWorkspace(activeSession.workspace); }
+    catch (error) { showToast(error instanceof Error ? error.message : String(error)); }
   };
 
   const handleRefreshStatus = async () => {
     setIsRefreshingStatus(true);
     try {
       if (activeEngine === 'muse') {
-        const updated = await agentBridge.getUsage();
-        setUsage(updated);
-        showToast(t.toastQuotaRefreshed);
+        if (!activeSession?.workspace) {
+          showToast('Choose a project folder first.');
+          return;
+        }
+        const text = await agentBridge.getMuseUsage(settings.museCliPath, activeSession.workspace);
+        setRawLogs((prev) => [...prev.slice(-199), {
+          id: `log_${Date.now()}`, sessionId: activeSession.id, engine: 'muse', timestamp: new Date().toLocaleTimeString(), level: 'stdout', payload: text || 'Muse CLI returned no usage output.',
+        }]);
+        showToast('Loaded usage from Muse CLI');
       } else {
-        const ocMode = modeByEngine.opencode === 'custom_local' ? 'custom_local' : 'default';
-        const updated = await agentBridge.getOpenCodeStatus(ocMode);
+        const updated = await agentBridge.getOpenCodeStatus();
         setOpenCodeStatus(updated);
-        showToast(t.toastOpenCodeRefreshed);
+        showToast(updated.reportedCostUsd === null ? 'OpenCode has not reported cost yet.' : `CLI-reported cost: ${formatUsd(updated.reportedCostUsd)}`);
       }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
     } finally {
       setIsRefreshingStatus(false);
     }
   };
 
   const handleNewSession = () => {
-    const newSession: AgentSession = {
-      id: `sess_${Date.now().toString(36)}`,
-      title: t.newSession,
-      workspace: activeSession?.workspace ?? 'D:\\Projects\\my-app',
-      updatedAt: new Date().toISOString(),
-      engine: activeEngine,
-      mode: activeMode,
-      messages: [],
-      modifiedFiles: [],
-    };
+    const newSession = makeSession(activeSession?.workspace ?? '', activeEngine, activeMode);
     setSessions((prev) => [newSession, ...prev]);
     setActiveSessionId(newSession.id);
   };
@@ -408,16 +408,7 @@ export default function App() {
           setActiveSessionId(next[0].id);
           setActiveEngine(next[0].engine);
         } else {
-          const fallback: AgentSession = {
-            id: `sess_${Date.now().toString(36)}`,
-            title: t.newSession,
-            workspace: 'D:\\Projects\\my-app',
-            updatedAt: new Date().toISOString(),
-            engine: activeEngine,
-            mode: activeMode,
-            messages: [],
-            modifiedFiles: [],
-          };
+          const fallback = makeSession('', activeEngine, activeMode);
           setActiveSessionId(fallback.id);
           return [fallback];
         }
@@ -428,6 +419,10 @@ export default function App() {
 
   const handleSendPrompt = async (prompt: string, attachments: string[] = []) => {
     if (!activeSession) return;
+    if (!activeSession.workspace) {
+      showToast('Choose a project folder first.');
+      return;
+    }
     const now = new Date().toISOString();
     const userMessage: ChatMessage = {
       id: `msg_u_${Date.now().toString(36)}`,
@@ -459,7 +454,23 @@ export default function App() {
       )
     );
 
-    await agentBridge.sendPrompt(activeSession.id, prompt, activeEngine, activeMode);
+    try {
+      await agentBridge.sendPrompt(activeSession, prompt, activeEngine, activeMode, settings, attachments);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      setSessions((prev) => prev.map((s) => s.id === activeSession.id ? {
+        ...s,
+        messages: [...s.messages, {
+          id: `msg_error_${Date.now()}`,
+          role: 'assistant',
+          content: `**Could not start CLI**\n\n${detail}`,
+          timestamp: new Date().toISOString(),
+          engine: activeEngine,
+          mode: activeMode,
+        }],
+      } : s));
+      showToast(detail);
+    }
   };
 
   const handleStopExecution = async () => {
@@ -467,24 +478,28 @@ export default function App() {
     await agentBridge.stopExecution(activeSession.id);
   };
 
-  const handleApproval = async (requestId: string, action: ApprovalAction) => {
-    await agentBridge.respondApproval(requestId, action);
-    if (action === 'approve_all') {
-      showToast(t.toastApproveAll);
-    } else if (action === 'deny') {
-      showToast(t.toastDenied);
-    }
-  };
-
   const handleQuickAction = (action: 'usage' | 'git_status' | 'clear_cache') => {
     if (action === 'usage') {
-      void handleSendPrompt(
-        activeEngine === 'opencode'
-          ? 'Check active OpenCode model, provider and estimated session cost'
-          : 'Check my current Meta Muse token usage and quota'
-      );
+      void handleRefreshStatus();
     } else if (action === 'git_status') {
-      void handleSendPrompt('Run git status and summarize modified files');
+      if (!activeSession?.workspace) { showToast('Choose a project folder first.'); return; }
+      void agentBridge.gitStatus(activeSession.workspace).then((status) => {
+        const content = status || 'Git working tree is clean.';
+        setSessions((prev) => prev.map((s) => s.id === activeSession.id ? {
+          ...s,
+          messages: [...s.messages, {
+            id: `msg_git_${Date.now()}`,
+            role: 'assistant',
+            content: `**Git status**\n\n\`\`\`text\n${content}\n\`\`\``,
+            timestamp: new Date().toISOString(),
+            engine: activeEngine,
+            mode: activeMode,
+          }],
+        } : s));
+        return agentBridge.getWorkspaceChanges(activeSession.workspace).then((files) => {
+          setSessions((prev) => prev.map((s) => s.id === activeSession.id ? { ...s, modifiedFiles: files } : s));
+        });
+      }).catch((error) => showToast(error instanceof Error ? error.message : String(error)));
     } else {
       void handleSendPrompt('Clear cache directories (.vite, node_modules/.cache, dist)');
     }
@@ -492,11 +507,6 @@ export default function App() {
 
   const handleUpdateSettings = (patch: Partial<AgentSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
-  };
-
-  const handleResetApprovals = () => {
-    agentBridge.resetApprovalMemory();
-    showToast(t.toastApprovalsReset);
   };
 
   const backdropClass =
@@ -509,8 +519,9 @@ export default function App() {
       className={`${backdropClass} flex h-screen w-screen flex-col overflow-hidden text-slate-100`}
     >
       <Titlebar
-        workspace={activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+        workspace={activeSession?.workspace ?? ''}
         onSelectWorkspace={handleSelectWorkspace}
+        onOpenWorkspace={handleOpenWorkspace}
         engine={activeEngine}
         onEngineChange={handleEngineChange}
         mode={activeMode}
@@ -559,7 +570,7 @@ export default function App() {
                         isMuse ? 'text-cyan-300' : 'text-emerald-300'
                       }`}
                     >
-                      {activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+                      {activeSession?.workspace || 'Choose a project folder'}
                     </span>
                     .
                   </p>
@@ -676,13 +687,6 @@ export default function App() {
                           />
                         )}
 
-                        {message.approval && (
-                          <ApprovalCard
-                            approval={message.approval}
-                            onRespond={handleApproval}
-                            t={t}
-                          />
-                        )}
                       </article>
                     );
                   })}
@@ -697,7 +701,11 @@ export default function App() {
             status={activeStatus}
             onSend={handleSendPrompt}
             onStop={handleStopExecution}
-            workspace={activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+            workspace={activeSession?.workspace ?? ''}
+            onPickAttachments={async () => {
+              try { return await agentBridge.selectFiles(); }
+              catch (error) { showToast(error instanceof Error ? error.message : String(error)); return []; }
+            }}
             t={t}
           />
         </main>
@@ -724,7 +732,6 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         onUpdate={handleUpdateSettings}
-        onResetApprovals={handleResetApprovals}
         onClose={() => setSettingsOpen(false)}
         t={t}
       />

@@ -83,7 +83,7 @@ export interface Translations {
   // Settings Modal
   settingsTitle: string;
   runtimeLabel: string;
-  runtimeElectron: string;
+  runtimeDesktop: string;
   runtimePreview: string;
   languageLabel: string;
   languageDesc: string;
@@ -133,7 +133,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     deleteSession: 'Delete session',
     quickActions: 'Quick Actions',
     checkUsage: 'Check Usage',
-    checkCost: 'Check Est. Cost',
+    checkCost: 'Check CLI Cost',
     gitStatus: 'Git Status',
     clearCache: 'Clear Cache',
     msgShort: 'msg',
@@ -186,8 +186,8 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     emptyFiles: 'No files modified in this session yet.',
     settingsTitle: 'Settings',
     runtimeLabel: 'Runtime',
-    runtimeElectron: 'Electron Desktop IPC',
-    runtimePreview: 'Browser Preview Simulation',
+    runtimeDesktop: 'Tauri Desktop · local CLI enabled',
+    runtimePreview: 'Browser Preview · local CLI unavailable',
     languageLabel: 'Language',
     languageDesc: 'Choose interface display language',
     ambientGlowLabel: 'Ambient Backdrop',
@@ -233,7 +233,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     deleteSession: 'Xóa phiên',
     quickActions: 'Thao tác nhanh',
     checkUsage: 'Kiểm tra hạn mức',
-    checkCost: 'Kiểm tra chi phí',
+    checkCost: 'Kiểm tra chi phí CLI',
     gitStatus: 'Trạng thái Git',
     clearCache: 'Xóa bộ nhớ đệm',
     msgShort: 'tin',
@@ -286,8 +286,8 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     emptyFiles: 'Chưa có tệp nào được chỉnh sửa trong phiên này.',
     settingsTitle: 'Cài đặt',
     runtimeLabel: 'Môi trường',
-    runtimeElectron: 'Electron Desktop IPC',
-    runtimePreview: 'Mô phỏng trình duyệt',
+    runtimeDesktop: 'Tauri Desktop · đã bật CLI cục bộ',
+    runtimePreview: 'Xem trước trình duyệt · không có CLI cục bộ',
     languageLabel: 'Ngôn ngữ',
     languageDesc: 'Chọn ngôn ngữ hiển thị giao diện',
     ambientGlowLabel: 'Hiệu ứng nền',

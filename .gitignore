@@ -1,7 +1,10 @@
 node_modules/
 build/
 dist/
+release/
+src-tauri/target/
 coverage/
+*.tsbuildinfo
 .DS_Store
 *.log
 .env*

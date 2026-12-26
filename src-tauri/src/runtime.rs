@@ -1,0 +1,796 @@
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
+    sync::Arc,
+};
+use tauri::{AppHandle, Emitter, State};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    sync::{watch, Mutex},
+};
+use uuid::Uuid;
+
+static EVENT_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+pub struct AgentState {
+    runs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    open_code: Arc<Mutex<Value>>,
+}
+
+impl Default for AgentState {
+    fn default() -> Self {
+        Self {
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            open_code: Arc::new(Mutex::new(json!({
+                "model": null,
+                "provider": null,
+                "reportedCostUsd": null,
+                "sessionTokens": null
+            }))),
+        }
+    }
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339()
+}
+
+fn emit_stream(app: &AppHandle, event: Value) {
+    let _ = app.emit("agent-stream", event);
+}
+
+fn emit_raw(app: &AppHandle, session_id: &str, engine: &str, level: &str, payload: &str) {
+    let _ = app.emit(
+        "agent-raw-log",
+        json!({
+            "id": format!("log_{}_{}", now_iso(), EVENT_ID.fetch_add(1, Ordering::Relaxed)),
+            "sessionId": session_id,
+            "engine": engine,
+            "timestamp": now_iso(),
+            "level": level,
+            "payload": payload,
+        }),
+    );
+}
+
+fn resolve_cli(input: &str) -> Result<PathBuf, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("CLI path is empty. Set it in Settings.".into());
+    }
+    let direct = PathBuf::from(input);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if direct.components().count() > 1 || input.contains('\\') || input.contains('/') {
+        return Err(format!("CLI was not found: {input}"));
+    }
+
+    let extensions = if cfg!(windows) {
+        vec!["exe", "ps1", "cmd", "bat"]
+    } else {
+        vec![""]
+    };
+    for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        for extension in &extensions {
+            let candidate = if extension.is_empty() {
+                dir.join(input)
+            } else {
+                dir.join(format!("{input}.{extension}"))
+            };
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "Could not find '{input}' on PATH. Set its full path in Settings."
+    ))
+}
+
+fn base_command(program: &Path, args: &[OsString]) -> Command {
+    let extension = program
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    #[cfg(windows)]
+    if extension == "ps1" {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ]);
+        command.arg(program);
+        command.args(args);
+        return command;
+    }
+    #[cfg(windows)]
+    if extension == "cmd" || extension == "bat" {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/s", "/c"]);
+        let mut line = format!("call \"{}\"", program.display());
+        for arg in args {
+            let value = arg.to_string_lossy();
+            line.push(' ');
+            line.push_str(&cmd_quote(&value));
+        }
+        command.arg(line);
+        return command;
+    }
+    let mut command = Command::new(program);
+    command.args(args);
+    command
+}
+
+#[cfg(windows)]
+fn cmd_quote(value: &str) -> String {
+    // Arguments from the UI are passed separately to the CLI. Escape cmd.exe
+    // metacharacters because a .cmd shim requires a command-shell hop.
+    let escaped = value
+        .replace('^', "^^")
+        .replace('%', "%%")
+        .replace('!', "^!")
+        .replace('&', "^&")
+        .replace('|', "^|")
+        .replace('<', "^<")
+        .replace('>', "^>");
+    format!("\"{}\"", escaped.replace('"', "\\\""))
+}
+
+fn object_text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+}
+
+fn number_at(value: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_u64))
+}
+
+fn map_cli_event(
+    app: &AppHandle,
+    state: &AgentState,
+    session_id: &str,
+    message_id: &str,
+    engine: &str,
+    line: &str,
+    turn_tokens: &mut u64,
+    turn_cost: &mut f64,
+) {
+    let parsed: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => {
+            if !line.trim().is_empty() {
+                emit_raw(app, session_id, engine, "stdout", line);
+                emit_stream(
+                    app,
+                    json!({"type":"text_delta","sessionId":session_id,"messageId":message_id,"delta":format!("{}\n", line)}),
+                );
+            }
+            return;
+        }
+    };
+
+    emit_raw(app, session_id, engine, "stdout", line);
+    let kind = object_text(&parsed, &["type", "event", "kind"]).unwrap_or("");
+    let part = parsed
+        .get("part")
+        .or_else(|| parsed.get("item"))
+        .unwrap_or(&parsed);
+    let part_type = object_text(part, &["type", "kind"]).unwrap_or("");
+
+    if engine == "opencode" {
+        if let Some(cli_id) = object_text(&parsed, &["sessionID", "sessionId"]) {
+            emit_stream(
+                app,
+                json!({"type":"session_linked","sessionId":session_id,"cliSessionId":cli_id}),
+            );
+        }
+        if kind == "text" || part_type == "text" {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                emit_stream(
+                    app,
+                    json!({"type":"text_delta","sessionId":session_id,"messageId":message_id,"delta":text}),
+                );
+            }
+        }
+        if kind == "step_finish" || kind == "step-finish" || part_type == "step-finish" {
+            if let Some(tokens) = part.get("tokens").or_else(|| parsed.get("tokens")) {
+                let total = number_at(tokens, &["total"]).unwrap_or_else(|| {
+                    number_at(tokens, &["input"]).unwrap_or(0)
+                        + number_at(tokens, &["output"]).unwrap_or(0)
+                        + number_at(tokens, &["reasoning"]).unwrap_or(0)
+                });
+                *turn_tokens = turn_tokens.saturating_add(total);
+                let cost = part
+                    .get("cost")
+                    .or_else(|| parsed.get("cost"))
+                    .and_then(Value::as_f64);
+                if let Some(actual_cost) = cost {
+                    *turn_cost += actual_cost;
+                }
+                let model = object_text(&parsed, &["modelID", "modelId"])
+                    .or_else(|| object_text(part, &["modelID", "modelId"]))
+                    .map(Value::from)
+                    .unwrap_or(Value::Null);
+                let provider = object_text(&parsed, &["providerID", "providerId"])
+                    .or_else(|| object_text(part, &["providerID", "providerId"]))
+                    .map(Value::from)
+                    .unwrap_or(Value::Null);
+                let status = json!({
+                    "model": model,
+                    "provider": provider,
+                    "reportedCostUsd": *turn_cost,
+                    "sessionTokens": *turn_tokens,
+                });
+                let state = state.open_code.clone();
+                let status_for_task = status.clone();
+                tauri::async_runtime::spawn(async move {
+                    *state.lock().await = status_for_task;
+                });
+                emit_stream(
+                    app,
+                    json!({"type":"opencode_status_updated","status":status}),
+                );
+            }
+        }
+    } else {
+        let low_kind = kind.to_ascii_lowercase();
+        let low_part = part_type.to_ascii_lowercase();
+        if low_kind.contains("usage") || low_part.contains("usage") {
+            if let Some(usage) = parsed.get("usage").or_else(|| part.get("usage")) {
+                let input =
+                    number_at(usage, &["inputTokens", "input_tokens", "input"]).unwrap_or(0);
+                let output =
+                    number_at(usage, &["outputTokens", "output_tokens", "output"]).unwrap_or(0);
+                let total = number_at(usage, &["totalTokens", "total_tokens", "total"])
+                    .unwrap_or(input.saturating_add(output));
+                *turn_tokens = total;
+                emit_stream(
+                    app,
+                    json!({"type":"message_usage","sessionId":session_id,"messageId":message_id,"tokensUsed":total}),
+                );
+            }
+        }
+
+        let text = object_text(&parsed, &["delta", "text", "content"])
+            .or_else(|| object_text(part, &["delta", "text", "content"]));
+        if let Some(text) = text {
+            let text_event = low_kind.contains("text")
+                || low_kind.contains("assistant")
+                || low_kind.contains("message")
+                || low_part.contains("text");
+            if text_event && !text.is_empty() {
+                emit_stream(
+                    app,
+                    json!({"type":"text_delta","sessionId":session_id,"messageId":message_id,"delta":text}),
+                );
+            }
+        }
+    }
+
+    let tool = object_text(part, &["tool", "name"]).unwrap_or("");
+    if !tool.is_empty() || kind.contains("tool") || part_type.contains("tool") {
+        let summary = if tool.is_empty() { kind } else { tool };
+        emit_stream(
+            app,
+            json!({
+                "type":"log_step",
+                "sessionId":session_id,
+                "messageId":message_id,
+                "step":{
+                    "id":format!("step_{}_{}", now_iso(), EVENT_ID.fetch_add(1, Ordering::Relaxed)),
+                    "timestamp":now_iso(),
+                    "kind":"tool_call",
+                    "tool":if tool.is_empty() { "tool" } else { tool },
+                    "summary":summary,
+                    "args":part.get("state").and_then(|s|s.get("input")).cloned().unwrap_or_else(||part.clone()),
+                    "output":part.get("state").and_then(|s|s.get("output")).and_then(Value::as_str),
+                    "status":part.get("state").and_then(|s|s.get("status")).and_then(Value::as_str).filter(|status| matches!(*status, "running" | "success" | "denied" | "error")).unwrap_or("running")
+                }
+            }),
+        );
+    }
+}
+
+fn prompt_file_path() -> Result<PathBuf, String> {
+    let mut path = env::temp_dir();
+    path.push(format!("muse-studio-{}.txt", Uuid::new_v4()));
+    Ok(path)
+}
+
+#[tauri::command]
+pub async fn send_prompt(
+    app: AppHandle,
+    state: State<'_, AgentState>,
+    session_id: String,
+    cli_session_id: Option<String>,
+    workspace: String,
+    prompt: String,
+    attachments: Vec<String>,
+    engine: String,
+    mode: String,
+    muse_cli_path: String,
+    open_code_cli_path: String,
+    open_code_endpoint: String,
+    open_code_model: String,
+) -> Result<(), String> {
+    let root = PathBuf::from(&workspace);
+    if !root.is_dir() {
+        return Err("Choose an existing project folder before sending a prompt.".into());
+    }
+    let engine = if engine == "opencode" {
+        "opencode"
+    } else {
+        "muse"
+    };
+    let program = resolve_cli(if engine == "opencode" {
+        &open_code_cli_path
+    } else {
+        &muse_cli_path
+    })?;
+    let cli_session_id = if engine == "muse" {
+        cli_session_id.unwrap_or_else(|| Uuid::new_v4().to_string())
+    } else {
+        cli_session_id.unwrap_or_default()
+    };
+    let message_id = format!("msg_{}", Uuid::new_v4().simple());
+    let mut command_args: Vec<OsString> = Vec::new();
+    let mut prompt_for_process = prompt.clone();
+    let mut cleanup_prompt_file = None;
+
+    if engine == "muse" {
+        command_args.extend([
+            "exec".into(),
+            "--json".into(),
+            "--disable-approval".into(),
+            "--session-id".into(),
+            cli_session_id.clone().into(),
+            "--workspace".into(),
+            workspace.clone().into(),
+        ]);
+        if mode == "fast" {
+            command_args.extend(["--reasoning-effort".into(), "low".into()]);
+        } else {
+            command_args.extend(["--reasoning-effort".into(), "high".into()]);
+        }
+        if !attachments.is_empty() {
+            prompt_for_process
+                .push_str("\n\nAttached local files (read these files as part of this request):\n");
+            for path in attachments {
+                prompt_for_process.push_str("- ");
+                prompt_for_process.push_str(&path);
+                prompt_for_process.push('\n');
+            }
+        }
+        let prompt_path = prompt_file_path()?;
+        std::fs::write(&prompt_path, &prompt_for_process).map_err(|e| e.to_string())?;
+        command_args.extend(["--prompt-file".into(), prompt_path.as_os_str().to_owned()]);
+        cleanup_prompt_file = Some(prompt_path);
+    } else {
+        command_args.extend([
+            "run".into(),
+            "--format".into(),
+            "json".into(),
+            "--dir".into(),
+            workspace.clone().into(),
+        ]);
+        if !cli_session_id.is_empty() {
+            command_args.extend(["--session".into(), cli_session_id.clone().into()]);
+        }
+        for path in &attachments {
+            command_args.extend(["--file".into(), path.into()]);
+        }
+        if mode == "custom_local" {
+            let endpoint = open_code_endpoint.trim();
+            let model = open_code_model.trim();
+            if endpoint.is_empty() || model.is_empty() {
+                return Err("Set both the local API endpoint and model in Settings before using Custom API / Local.".into());
+            }
+            let config = json!({
+                "model": format!("muse-studio-local/{model}"),
+            "providers": {
+                    "muse-studio-local": {
+                        "name": "Custom / Local API",
+                        "package": "aisdk:@ai-sdk/openai-compatible",
+                        "settings": {"baseURL": endpoint},
+                        "models": {}
+                    }
+                }
+            });
+            let mut config = config;
+            let mut models = serde_json::Map::new();
+            models.insert(
+                model.to_string(),
+                json!({
+                    "name": model,
+                    "limit": {"context": 128000, "output": 8192}
+                }),
+            );
+            config["providers"]["muse-studio-local"]["models"] = Value::Object(models);
+            prompt_for_process = format!("{}", prompt);
+            let mut cmd = base_command(&program, &command_args);
+            cmd.current_dir(&root)
+                .env("OPENCODE_CONFIG_CONTENT", config.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            return start_run(
+                app,
+                state,
+                cmd,
+                &session_id,
+                &message_id,
+                engine,
+                &mode,
+                &workspace,
+                prompt_for_process,
+                cli_session_id,
+                true,
+                None,
+            )
+            .await;
+        }
+    }
+
+    let mut cmd = base_command(&program, &command_args);
+    cmd.current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    start_run(
+        app,
+        state,
+        cmd,
+        &session_id,
+        &message_id,
+        engine,
+        &mode,
+        &workspace,
+        prompt_for_process,
+        cli_session_id,
+        engine == "opencode",
+        cleanup_prompt_file,
+    )
+    .await
+}
+
+async fn start_run(
+    app: AppHandle,
+    state: State<'_, AgentState>,
+    mut command: Command,
+    session_id: &str,
+    message_id: &str,
+    engine: &str,
+    mode: &str,
+    workspace: &str,
+    prompt: String,
+    cli_session_id: String,
+    prompt_on_stdin: bool,
+    cleanup_prompt_file: Option<PathBuf>,
+) -> Result<(), String> {
+    {
+        let runs = state.runs.lock().await;
+        if runs.contains_key(session_id) {
+            return Err("This session already has a running turn.".into());
+        }
+    }
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    state
+        .runs
+        .lock()
+        .await
+        .insert(session_id.to_string(), cancel_tx);
+    emit_stream(
+        &app,
+        json!({"type":"message_start","sessionId":session_id,"messageId":message_id,"engine":engine,"mode":mode,"timestamp":now_iso()}),
+    );
+    if engine == "muse" {
+        emit_stream(
+            &app,
+            json!({"type":"session_linked","sessionId":session_id,"cliSessionId":cli_session_id}),
+        );
+    }
+    emit_stream(
+        &app,
+        json!({"type":"status_changed","sessionId":session_id,"status":"running"}),
+    );
+
+    let child_result = command.spawn();
+    let mut child: Child = match child_result {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(path) = &cleanup_prompt_file {
+                let _ = std::fs::remove_file(path);
+            }
+            state.runs.lock().await.remove(session_id);
+            emit_stream(
+                &app,
+                json!({"type":"status_changed","sessionId":session_id,"status":"idle"}),
+            );
+            emit_stream(
+                &app,
+                json!({"type":"message_complete","sessionId":session_id,"messageId":message_id,"tokensUsed":0}),
+            );
+            return Err(format!("Could not start the {engine} CLI: {error}"));
+        }
+    };
+    if prompt_on_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            stdin.shutdown().await.map_err(|e| e.to_string())?;
+        }
+    }
+    let stdout = child.stdout.take().ok_or("CLI stdout was not available")?;
+    let stderr = child.stderr.take().ok_or("CLI stderr was not available")?;
+    let mut out_lines = BufReader::new(stdout).lines();
+    let mut err_lines = BufReader::new(stderr).lines();
+    let app_for_task = app.clone();
+    let state_for_task = state.inner().clone();
+    let session_for_task = session_id.to_string();
+    let message_for_task = message_id.to_string();
+    let engine_for_task = engine.to_string();
+    let workspace_for_task = workspace.to_string();
+    tauri::async_runtime::spawn(async move {
+        let mut tokens = 0u64;
+        let mut cost = 0.0f64;
+        let mut stopped = false;
+        let mut stdout_done = false;
+        let mut stderr_done = false;
+        let exit_status;
+        loop {
+            if stdout_done && stderr_done {
+                exit_status = child.wait().await.ok();
+                break;
+            }
+            tokio::select! {
+                result = out_lines.next_line(), if !stdout_done => match result {
+                    Ok(Some(line)) => map_cli_event(&app_for_task, &state_for_task, &session_for_task, &message_for_task, &engine_for_task, &line, &mut tokens, &mut cost),
+                    Ok(None) => stdout_done = true,
+                    Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stdout_done = true; }
+                },
+                result = err_lines.next_line(), if !stderr_done => match result {
+                    Ok(Some(line)) => emit_raw(&app_for_task, &session_for_task, &engine_for_task, "stderr", &line),
+                    Ok(None) => stderr_done = true,
+                    Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stderr_done = true; }
+                },
+                changed = cancel_rx.changed() => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        stopped = true;
+                        let _ = child.kill().await;
+                        exit_status = child.wait().await.ok();
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(status) = exit_status {
+            if !status.success() && !stopped {
+                emit_raw(
+                    &app_for_task,
+                    &session_for_task,
+                    &engine_for_task,
+                    "error",
+                    &format!("CLI exited with status {status}"),
+                );
+            }
+        }
+        emit_stream(
+            &app_for_task,
+            json!({"type":"message_complete","sessionId":session_for_task,"messageId":message_for_task,"tokensUsed":tokens,"costUsd":if cost > 0.0 { Some(cost) } else { None },"stopped":stopped}),
+        );
+        emit_stream(
+            &app_for_task,
+            json!({"type":"status_changed","sessionId":session_for_task,"status":"idle"}),
+        );
+        if let Ok(changes) = read_workspace_changes(Path::new(&workspace_for_task)) {
+            emit_stream(
+                &app_for_task,
+                json!({"type":"files_updated","sessionId":session_for_task,"files":changes}),
+            );
+        }
+        if let Some(path) = cleanup_prompt_file {
+            let _ = std::fs::remove_file(path);
+        }
+        state_for_task.runs.lock().await.remove(&session_for_task);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_execution(
+    state: State<'_, AgentState>,
+    session_id: String,
+) -> Result<(), String> {
+    if let Some(sender) = state.runs.lock().await.get(&session_id) {
+        let _ = sender.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_open_code_status(state: State<'_, AgentState>) -> Result<Value, String> {
+    Ok(state.open_code.lock().await.clone())
+}
+
+#[tauri::command]
+pub async fn muse_usage(muse_cli_path: String, workspace: String) -> Result<String, String> {
+    let program = resolve_cli(&muse_cli_path)?;
+    let mut command = base_command(&program, &["usage".into()]);
+    command
+        .current_dir(&workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output()
+        .await
+        .map_err(|e| format!("Could not read Muse usage: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok(if stdout.is_empty() { stderr } else { stdout })
+}
+
+#[tauri::command]
+pub async fn git_status(workspace: String) -> Result<String, String> {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--short",
+            "--branch",
+            "--untracked-files=all",
+        ])
+        .current_dir(&workspace)
+        .output()
+        .await
+        .map_err(|e| format!("Could not run git status: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileChange {
+    path: String,
+    status: String,
+    additions: u64,
+    deletions: u64,
+    timestamp: String,
+    diff: String,
+}
+
+fn read_workspace_changes(root: &Path) -> Result<Vec<WorkspaceFileChange>, String> {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !status.status.success() {
+        return Ok(Vec::new());
+    }
+    let mut changes = Vec::new();
+    for line in String::from_utf8_lossy(&status.stdout).lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let state = &line[..2];
+        let relative = line[3..].trim().trim_matches('"').to_string();
+        let code = if state.contains('A') || state.contains('?') {
+            "A"
+        } else if state.contains('D') {
+            "D"
+        } else {
+            "M"
+        };
+        let diff = if code == "A" {
+            std::fs::read_to_string(root.join(&relative))
+                .map(|contents| {
+                    contents
+                        .lines()
+                        .map(|l| format!("+{l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        } else {
+            let result = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "core.fsmonitor=false",
+                    "diff",
+                    "HEAD",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--unified=3",
+                    "--",
+                    &relative,
+                ])
+                .current_dir(root)
+                .output();
+            result
+                .map(|v| String::from_utf8_lossy(&v.stdout).to_string())
+                .unwrap_or_default()
+        };
+        let (mut additions, mut deletions) = (0u64, 0u64);
+        for diff_line in diff.lines() {
+            if diff_line.starts_with("+++") || diff_line.starts_with("---") {
+                continue;
+            }
+            if diff_line.starts_with('+') {
+                additions += 1;
+            }
+            if diff_line.starts_with('-') {
+                deletions += 1;
+            }
+        }
+        changes.push(WorkspaceFileChange {
+            path: relative,
+            status: code.into(),
+            additions,
+            deletions,
+            timestamp: now_iso(),
+            diff,
+        });
+    }
+    Ok(changes)
+}
+
+#[tauri::command]
+pub async fn get_workspace_changes(workspace: String) -> Result<Vec<WorkspaceFileChange>, String> {
+    read_workspace_changes(Path::new(&workspace))
+}
+
+#[tauri::command]
+pub async fn open_workspace(workspace: String) -> Result<(), String> {
+    let path = PathBuf::from(workspace);
+    if !path.is_dir() {
+        return Err("The selected project folder no longer exists.".into());
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(&path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&path);
+        c
+    };
+    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}

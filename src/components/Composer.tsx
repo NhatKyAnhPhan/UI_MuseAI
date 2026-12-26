@@ -8,15 +8,15 @@ interface ComposerProps {
   status: ExecutionStatus;
   onSend: (prompt: string, attachments: string[]) => void;
   onStop: () => void;
+  onPickAttachments: () => Promise<string[]>;
   workspace: string;
   t: Translations;
 }
 
-export function Composer({ engine, status, onSend, onStop, workspace, t }: ComposerProps) {
+export function Composer({ engine, status, onSend, onStop, onPickAttachments, workspace, t }: ComposerProps) {
   const [value, setValue] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isMuse = engine === 'muse';
 
@@ -28,8 +28,7 @@ export function Composer({ engine, status, onSend, onStop, workspace, t }: Compo
   }, [value]);
 
   const isRunning = status === 'running';
-  const isWaiting = status === 'waiting_approval';
-  const canSend = value.trim().length > 0 && !isRunning && !isWaiting;
+  const canSend = value.trim().length > 0 && !!workspace && !isRunning;
 
   const handleSubmit = () => {
     if (!canSend) return;
@@ -48,28 +47,13 @@ export function Composer({ engine, status, onSend, onStop, workspace, t }: Compo
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    const names = Array.from(files).map((f) => f.name);
-    setAttachments((prev) => Array.from(new Set([...prev, ...names])));
-    e.target.value = '';
-  };
-
-  const statusText =
-    status === 'running'
-      ? t.statusRunning
-      : status === 'waiting_approval'
-      ? t.statusWaiting
-      : t.statusIdle;
+  const statusText = status === 'running' ? t.statusRunning : t.statusIdle;
 
   const statusColor =
     status === 'running'
       ? isMuse
         ? 'text-cyan-300'
         : 'text-emerald-300'
-      : status === 'waiting_approval'
-      ? 'text-amber-300'
       : 'text-slate-500';
 
   const projectName = workspace.split(/[\\/]/).pop() || 'project';
@@ -94,7 +78,7 @@ export function Composer({ engine, status, onSend, onStop, workspace, t }: Compo
                     isMuse ? 'text-cyan-200' : 'text-emerald-200'
                   }`}
                 >
-                  <span className="max-w-[180px] truncate">{file}</span>
+                  <span className="max-w-[180px] truncate">{file.split(/[\\/]/).pop() || file}</span>
                   <button
                     type="button"
                     onClick={() => setAttachments((prev) => prev.filter((f) => f !== file))}
@@ -114,27 +98,18 @@ export function Composer({ engine, status, onSend, onStop, workspace, t }: Compo
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={
-              isWaiting
-                ? t.placeholderWaiting
-                : `${t.placeholderPrefix} ${engineLabel} (${projectName})…`
-            }
-            disabled={isWaiting}
+            placeholder={t.placeholderPrefix + ' ' + engineLabel + ' (' + projectName + ')...'}
             className="block max-h-[180px] min-h-[46px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
 
           <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5">
             <div className="flex items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={handleFileChange}
-              />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={async () => {
+                  const paths = await onPickAttachments();
+                  setAttachments((prev) => Array.from(new Set([...prev, ...paths])));
+                }}
                 title={t.attachFile}
                 aria-label={t.attachFile}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-800/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
