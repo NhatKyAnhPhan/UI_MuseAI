@@ -1,0 +1,317 @@
+import {
+  Cpu,
+  FolderOpen,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Server,
+  Settings,
+  Sparkles,
+  Terminal,
+  Zap,
+} from 'lucide-react';
+import {
+  formatTokenCount,
+  formatUsd,
+  type AgentEngine,
+  type AgentMode,
+  type OpenCodeStatus,
+  type TokenUsage,
+} from '../services/agentBridge';
+import type { Translations } from '../i18n/translations';
+import { shortenPath } from '../utils/formatters';
+import { MuseLogo } from './MuseLogo';
+
+interface TitlebarProps {
+  workspace: string;
+  onSelectWorkspace: () => void;
+  engine: AgentEngine;
+  onEngineChange: (engine: AgentEngine) => void;
+  mode: AgentMode;
+  onModeChange: (mode: AgentMode) => void;
+  usage: TokenUsage;
+  openCodeStatus: OpenCodeStatus;
+  isRefreshingStatus: boolean;
+  onRefreshStatus: () => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  inspectorOpen: boolean;
+  onToggleInspector: () => void;
+  onOpenSettings: () => void;
+  t: Translations;
+}
+
+export function Titlebar({
+  workspace,
+  onSelectWorkspace,
+  engine,
+  onEngineChange,
+  mode,
+  onModeChange,
+  usage,
+  openCodeStatus,
+  isRefreshingStatus,
+  onRefreshStatus,
+  sidebarOpen,
+  onToggleSidebar,
+  inspectorOpen,
+  onToggleInspector,
+  onOpenSettings,
+  t,
+}: TitlebarProps) {
+  const isMuse = engine === 'muse';
+  const remaining = Math.max(0, usage.total - usage.used);
+  const pctRemaining = usage.total > 0 ? Math.min(100, (remaining / usage.total) * 100) : 0;
+
+  const barColor =
+    pctRemaining < 15
+      ? 'from-rose-500 to-amber-400'
+      : pctRemaining < 35
+      ? 'from-amber-400 to-cyan-400'
+      : 'from-cyan-400 to-violet-400';
+
+  const topHairline = isMuse
+    ? 'from-cyan-400/30 via-violet-400/35 to-cyan-400/20'
+    : 'from-emerald-400/30 via-slate-400/30 to-emerald-400/20';
+
+  const accentIconCls = isMuse ? 'text-cyan-300' : 'text-emerald-300';
+
+  return (
+    <header className="glass-panel relative z-20 flex h-12 shrink-0 items-center justify-between gap-2.5 border-b border-slate-700/35 px-3 select-none">
+      {/* Subtle engine-adaptive bottom hairline glow */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r transition-all duration-300 ${topHairline}`}
+      />
+
+      {/* Left: Sidebar Toggle, Brand & Workspace Picker */}
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
+          aria-label={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+            sidebarOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <PanelLeft className="h-4 w-4" />
+        </button>
+
+        <div className="flex shrink-0 items-center gap-2 pr-0.5">
+          <MuseLogo className="h-6 w-6 shrink-0" />
+          <span className="whitespace-nowrap text-[14px] font-semibold tracking-tight text-slate-100">
+            Muse Studio
+          </span>
+        </div>
+
+        <div className="hidden h-4 w-px bg-slate-700/60 md:block" aria-hidden="true" />
+
+        <div className="hidden min-w-0 items-center gap-1 md:flex">
+          <button
+            type="button"
+            onClick={onSelectWorkspace}
+            title={`${workspace} — ${t.browseFolder}`}
+            className={`group flex max-w-[200px] items-center gap-1.5 rounded-md border border-slate-700/50 bg-slate-900/55 px-2 py-1 text-left transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+              isMuse ? 'hover:border-cyan-400/40' : 'hover:border-emerald-400/40'
+            }`}
+          >
+            <FolderOpen className={`h-3.5 w-3.5 shrink-0 ${isMuse ? 'text-cyan-400/90' : 'text-emerald-400/90'}`} />
+            <span className="truncate font-mono text-[11px] text-slate-300 group-hover:text-slate-100">
+              {shortenPath(workspace)}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onSelectWorkspace}
+            title={t.browseFolder}
+            aria-label={t.browseFolder}
+            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+              isMuse ? 'hover:text-cyan-300' : 'hover:text-emerald-300'
+            }`}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Right: Status Widget + Engine Switcher + Mode Toggle + Settings + Inspector */}
+      <div className="flex shrink-0 items-center gap-2">
+        {/* Dynamic Top Status Widget: Quota Bar (Muse) vs Active Model / Cost (OpenCode) */}
+        {isMuse ? (
+          <button
+            type="button"
+            onClick={onRefreshStatus}
+            title={`${t.quotaTooltip} (${usage.resetDate})`}
+            className="hidden items-center gap-2 rounded-md border border-slate-700/45 bg-slate-900/55 px-2.5 py-1 transition-colors hover:border-cyan-400/40 hover:bg-slate-800/65 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400 xl:flex"
+          >
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] leading-none tabular-nums">
+                <span className="text-slate-200">{formatTokenCount(remaining)}</span>
+                <span className="text-slate-500">/ {formatTokenCount(usage.total)} {t.tokensLabel}</span>
+              </div>
+              <div className="h-1 w-28 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r ${barColor} transition-all duration-300`}
+                  style={{ width: `${pctRemaining}%` }}
+                />
+              </div>
+            </div>
+            <RefreshCw
+              className={`h-3 w-3 shrink-0 text-slate-400 ${
+                isRefreshingStatus ? 'animate-spin text-cyan-400' : ''
+              }`}
+            />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onRefreshStatus}
+            title={t.openCodeCostTooltip}
+            className="hidden items-center gap-2 rounded-md border border-emerald-500/25 bg-slate-900/60 px-2.5 py-1 transition-colors hover:border-emerald-400/45 hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-400 xl:flex"
+          >
+            <div className="flex flex-col items-start gap-0.5 leading-none">
+              <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-slate-200">
+                <Cpu className="h-2.5 w-2.5 text-emerald-400" />
+                <span>{openCodeStatus.model}</span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                <span>{openCodeStatus.provider}</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-300">
+                  {mode === 'custom_local'
+                    ? `$0.00 (${t.localFree})`
+                    : `${formatUsd(openCodeStatus.estimatedCostUsd)} ${t.estLabel}`}
+                </span>
+              </div>
+            </div>
+            <RefreshCw
+              className={`h-3 w-3 shrink-0 text-slate-400 ${
+                isRefreshingStatus ? 'animate-spin text-emerald-400' : ''
+              }`}
+            />
+          </button>
+        )}
+
+        {/* Dual-Engine Segmented Switcher */}
+        <div
+          role="group"
+          aria-label="CLI engine selector"
+          className="flex shrink-0 items-center rounded-full border border-slate-700/60 bg-slate-950/75 p-0.5"
+        >
+          <button
+            type="button"
+            onClick={() => onEngineChange('muse')}
+            title="Meta Muse Code CLI"
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400 ${
+              isMuse
+                ? 'bg-gradient-to-r from-cyan-500/22 to-violet-500/25 text-cyan-200 shadow-sm ring-1 ring-inset ring-cyan-400/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>{t.museEngine}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onEngineChange('opencode')}
+            title="OpenCode CLI"
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-400 ${
+              !isMuse
+                ? 'bg-gradient-to-r from-emerald-500/22 to-slate-600/35 text-emerald-200 shadow-sm ring-1 ring-inset ring-emerald-400/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Terminal className="h-3 w-3" />
+            <span>{t.openCodeEngine}</span>
+          </button>
+        </div>
+
+        {/* Engine-Aware Mode Segmented Toggle */}
+        <div
+          role="group"
+          aria-label="Model mode"
+          className="hidden shrink-0 items-center rounded-md border border-slate-700/55 bg-slate-950/70 p-0.5 sm:flex"
+        >
+          {isMuse ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onModeChange('fast')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  mode === 'fast'
+                    ? 'bg-slate-800/95 text-cyan-300 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Zap className="h-3 w-3" />
+                <span>{t.modeFast}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onModeChange('wonder_full')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  mode === 'wonder_full'
+                    ? 'bg-gradient-to-r from-cyan-500/20 to-violet-500/25 text-slate-100 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="h-3 w-3 text-violet-300" />
+                <span className="hidden lg:inline">{t.modeWonderFull}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onModeChange('default')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  mode === 'default'
+                    ? 'bg-slate-800/95 text-emerald-300 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cpu className="h-3 w-3" />
+                <span>{t.modeDefault}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onModeChange('custom_local')}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  mode === 'custom_local'
+                    ? 'bg-emerald-500/20 text-emerald-200 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Server className="h-3 w-3" />
+                <span className="hidden lg:inline">{t.modeCustomLocal}</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title={t.settings}
+          aria-label={t.settings}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-800/70 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400"
+        >
+          <Settings className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleInspector}
+          title={inspectorOpen ? t.hideInspector : t.showInspector}
+          aria-label={inspectorOpen ? t.hideInspector : t.showInspector}
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+            inspectorOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <PanelRight className="h-4 w-4" />
+        </button>
+      </div>
+    </header>
+  );
+}

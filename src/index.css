@@ -1,0 +1,160 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #070a10;
+    color: #e2e8f0;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.2);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 163, 184, 0.4);
+  }
+}
+
+/* Engine-reactive accent tokens */
+[data-engine="muse"] {
+  --accent-primary: #22d3ee;
+  --accent-secondary: #a78bfa;
+  --accent-glow-a: rgba(34, 211, 238, 0.11);
+  --accent-glow-b: rgba(139, 92, 246, 0.11);
+  --accent-glow-c: rgba(14, 165, 233, 0.06);
+  --accent-border-start: rgba(34, 211, 238, 0.65);
+  --accent-border-end: rgba(139, 92, 246, 0.58);
+  --accent-shadow: rgba(34, 211, 238, 0.35);
+}
+
+[data-engine="opencode"] {
+  --accent-primary: #34d399;
+  --accent-secondary: #64748b;
+  --accent-glow-a: rgba(16, 185, 129, 0.1);
+  --accent-glow-b: rgba(71, 85, 105, 0.14);
+  --accent-glow-c: rgba(20, 184, 166, 0.05);
+  --accent-border-start: rgba(52, 211, 153, 0.62);
+  --accent-border-end: rgba(100, 116, 139, 0.65);
+  --accent-shadow: rgba(16, 185, 129, 0.32);
+}
+
+/* Liquid-glass translucent panel utilities */
+.glass-panel {
+  background: rgba(11, 15, 25, 0.74);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
+
+.glass-surface {
+  background: rgba(17, 23, 38, 0.58);
+  backdrop-filter: blur(14px) saturate(125%);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+}
+
+/* Engine-adaptive neon gradient border button */
+.neon-border-btn {
+  position: relative;
+  background: linear-gradient(135deg, rgba(17, 24, 39, 0.92), rgba(15, 20, 34, 0.95));
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  box-shadow: 0 0 18px -6px var(--accent-shadow);
+}
+
+.neon-border-btn::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, var(--accent-border-start), var(--accent-border-end));
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.8;
+  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.neon-border-btn:hover::before {
+  opacity: 1;
+}
+
+.neon-approval-card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(18, 25, 42, 0.88), rgba(11, 16, 28, 0.94));
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(245, 158, 11, 0.28),
+    0 0 24px -10px rgba(245, 158, 11, 0.25);
+}
+
+/* Soft ambient atmospheric mesh driven by active engine */
+.engine-backdrop-vivid {
+  background-color: #070a10;
+  background-image:
+    radial-gradient(ellipse 56% 44% at 14% 8%, var(--accent-glow-a), transparent 65%),
+    radial-gradient(ellipse 48% 45% at 86% 12%, var(--accent-glow-b), transparent 65%),
+    radial-gradient(ellipse 50% 45% at 52% 96%, var(--accent-glow-c), transparent 65%);
+  transition: background-image 240ms ease;
+}
+
+.engine-backdrop-subtle {
+  background-color: #070a10;
+  background-image:
+    radial-gradient(ellipse 55% 42% at 14% 8%, var(--accent-glow-c), transparent 68%),
+    radial-gradient(ellipse 48% 45% at 86% 12%, var(--accent-glow-c), transparent 68%);
+}
+
+@keyframes muse-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.15; }
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--accent-primary), var(--accent-secondary));
+  animation: muse-blink 0.9s steps(2, start) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-cursor {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

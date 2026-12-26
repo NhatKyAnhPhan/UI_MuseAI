@@ -1,0 +1,6 @@
+{
+  "name": "Muse Studio",
+  "description": "Sleek desktop GUI wrapper for Meta Muse Code CLI with liquid-glass dark mode, live JSONL execution logs, interactive approval cards, and an Electron IPC-ready bridge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

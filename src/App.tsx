@@ -1,0 +1,744 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FileCode2, FolderGit2, Paperclip, Sparkles, Terminal } from 'lucide-react';
+import { ApprovalCard } from './components/ApprovalCard';
+import { Composer } from './components/Composer';
+import { ExecutionLogAccordion } from './components/ExecutionLogAccordion';
+import { InspectorPanel } from './components/InspectorPanel';
+import { MarkdownRenderer } from './components/MarkdownRenderer';
+import { MuseLogo } from './components/MuseLogo';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar } from './components/Sidebar';
+import { Titlebar } from './components/Titlebar';
+import { TRANSLATIONS } from './i18n/translations';
+import {
+  agentBridge,
+  DEFAULT_SETTINGS,
+  formatUsd,
+  getInitialRawLogs,
+  getInitialSessions,
+  getModeLabel,
+  normalizeModeForEngine,
+  type AgentEngine,
+  type AgentMode,
+  type AgentSession,
+  type AgentSettings,
+  type ApprovalAction,
+  type ChatMessage,
+  type ExecutionStatus,
+  type OpenCodeStatus,
+  type RawLogEntry,
+  type TokenUsage,
+} from './services/agentBridge';
+import { formatShortTime } from './utils/formatters';
+
+const STORAGE_SESSIONS_KEY = 'muse_studio_sessions_v2';
+const STORAGE_SETTINGS_KEY = 'muse_studio_settings_v2';
+
+function loadSavedSessions(): AgentSession[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_SESSIONS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AgentSession[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return getInitialSessions();
+}
+
+function loadSavedSettings(): AgentSettings {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_SETTINGS_KEY);
+    if (raw) {
+      return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AgentSettings>) };
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return DEFAULT_SETTINGS;
+}
+
+export default function App() {
+  const [sessions, setSessions] = useState<AgentSession[]>(loadSavedSessions);
+  const [activeSessionId, setActiveSessionId] = useState<string>(
+    () => loadSavedSessions()[0]?.id ?? 'sess_auth_refactor'
+  );
+  const [rawLogs, setRawLogs] = useState<RawLogEntry[]>(getInitialRawLogs);
+  const [settings, setSettings] = useState<AgentSettings>(loadSavedSettings);
+  const [activeEngine, setActiveEngine] = useState<AgentEngine>('muse');
+  const [modeByEngine, setModeByEngine] = useState<Record<AgentEngine, AgentMode>>({
+    muse: 'wonder_full',
+    opencode: 'default',
+  });
+  const [usage, setUsage] = useState<TokenUsage>({
+    used: 157_500_000,
+    total: 1_000_000_000,
+    resetDate: 'Jan 1, 2027',
+  });
+  const [openCodeStatus, setOpenCodeStatus] = useState<OpenCodeStatus>({
+    model: 'claude-sonnet-4',
+    provider: 'OpenRouter',
+    estimatedCostUsd: 0.42,
+    sessionTokens: 13_280,
+  });
+  const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
+  const [statusBySession, setStatusBySession] = useState<Record<string, ExecutionStatus>>({});
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const timelineEndRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const t = TRANSLATIONS[settings.language];
+  const activeMode = modeByEngine[activeEngine];
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null,
+    [sessions, activeSessionId]
+  );
+
+  const activeStatus: ExecutionStatus = activeSession
+    ? statusBySession[activeSession.id] ?? 'idle'
+    : 'idle';
+
+  const activeLogs = useMemo(
+    () =>
+      activeSession
+        ? rawLogs.filter((l) => l.sessionId === activeSession.id)
+        : rawLogs,
+    [rawLogs, activeSession]
+  );
+
+  const starterPrompts = useMemo(
+    () => [
+      {
+        icon: FolderGit2,
+        title: t.starterGitTitle,
+        prompt: t.starterGitPrompt,
+      },
+      {
+        icon: FileCode2,
+        title: t.starterHelperTitle,
+        prompt: t.starterHelperPrompt,
+      },
+      {
+        icon: Terminal,
+        title: t.starterCacheTitle,
+        prompt: t.starterCachePrompt,
+      },
+    ],
+    [t]
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(sessions));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [sessions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [settings]);
+
+  // Initial status fetch via unified bridge
+  useEffect(() => {
+    agentBridge.getUsage().then(setUsage).catch(() => {});
+    agentBridge.getOpenCodeStatus('default').then(setOpenCodeStatus).catch(() => {});
+  }, []);
+
+  // Subscribe to agentBridge IPC events
+  useEffect(() => {
+    const unsubStream = agentBridge.onStreamEvent((event) => {
+      switch (event.type) {
+        case 'status_changed':
+          setStatusBySession((prev) => ({
+            ...prev,
+            [event.sessionId]: event.status,
+          }));
+          break;
+
+        case 'usage_updated':
+          setUsage(event.usage);
+          break;
+
+        case 'opencode_status_updated':
+          setOpenCodeStatus(event.status);
+          break;
+
+        case 'message_start':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              const newMsg: ChatMessage = {
+                id: event.messageId,
+                role: 'assistant',
+                content: '',
+                timestamp: event.timestamp,
+                engine: event.engine,
+                mode: event.mode,
+                logs: [],
+                isStreaming: true,
+              };
+              return {
+                ...sess,
+                engine: event.engine,
+                mode: event.mode,
+                updatedAt: event.timestamp,
+                messages: [...sess.messages, newMsg],
+              };
+            })
+          );
+          break;
+
+        case 'log_step':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              return {
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === event.messageId
+                    ? { ...m, logs: [...(m.logs ?? []), event.step] }
+                    : m
+                ),
+              };
+            })
+          );
+          break;
+
+        case 'approval_required':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              return {
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === event.messageId ? { ...m, approval: event.approval } : m
+                ),
+              };
+            })
+          );
+          break;
+
+        case 'approval_resolved':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              return {
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === event.messageId && m.approval?.id === event.requestId
+                    ? { ...m, approval: { ...m.approval, status: event.status } }
+                    : m
+                ),
+              };
+            })
+          );
+          break;
+
+        case 'text_delta':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              return {
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === event.messageId
+                    ? { ...m, content: m.content + event.delta }
+                    : m
+                ),
+              };
+            })
+          );
+          break;
+
+        case 'message_complete':
+          setSessions((prev) =>
+            prev.map((sess) => {
+              if (sess.id !== event.sessionId) return sess;
+              return {
+                ...sess,
+                updatedAt: new Date().toISOString(),
+                messages: sess.messages.map((m) =>
+                  m.id === event.messageId
+                    ? {
+                        ...m,
+                        isStreaming: false,
+                        tokensUsed: event.tokensUsed || m.tokensUsed,
+                        costUsd: event.costUsd ?? m.costUsd,
+                        content:
+                          event.stopped && !m.content.trim()
+                            ? `*${TRANSLATIONS[settings.language].stoppedByUser}*`
+                            : m.content,
+                      }
+                    : m
+                ),
+              };
+            })
+          );
+          break;
+      }
+    });
+
+    const unsubRaw = agentBridge.onRawLog((entry) => {
+      setRawLogs((prev) => [...prev.slice(-199), entry]);
+    });
+
+    const unsubFiles = agentBridge.onFileChanged(({ sessionId, ...file }) => {
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== sessionId) return sess;
+          const exists = sess.modifiedFiles.some((f) => f.path === file.path);
+          return {
+            ...sess,
+            modifiedFiles: exists
+              ? sess.modifiedFiles.map((f) => (f.path === file.path ? file : f))
+              : [file, ...sess.modifiedFiles],
+          };
+        })
+      );
+    });
+
+    return () => {
+      unsubStream();
+      unsubRaw();
+      unsubFiles();
+    };
+  }, [settings.language]);
+
+  useEffect(() => {
+    timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeSession?.messages.length, activeSession?.id]);
+
+  const handleSelectSession = (id: string) => {
+    setActiveSessionId(id);
+    const target = sessions.find((s) => s.id === id);
+    if (target) {
+      setActiveEngine(target.engine);
+      setModeByEngine((prev) => ({
+        ...prev,
+        [target.engine]: normalizeModeForEngine(target.engine, target.mode),
+      }));
+    }
+  };
+
+  const handleEngineChange = (nextEngine: AgentEngine) => {
+    if (nextEngine === activeEngine) return;
+    setActiveEngine(nextEngine);
+    if (nextEngine === 'opencode') {
+      const m = modeByEngine.opencode === 'custom_local' ? 'custom_local' : 'default';
+      agentBridge.getOpenCodeStatus(m).then(setOpenCodeStatus).catch(() => {});
+    }
+    showToast(`${t.toastEngineSwitched} ${nextEngine === 'opencode' ? 'OpenCode' : 'Meta Muse'}`);
+  };
+
+  const handleModeChange = (mode: AgentMode) => {
+    const normalized = normalizeModeForEngine(activeEngine, mode);
+    setModeByEngine((prev) => ({ ...prev, [activeEngine]: normalized }));
+    if (activeEngine === 'opencode') {
+      const ocMode = normalized === 'custom_local' ? 'custom_local' : 'default';
+      agentBridge.getOpenCodeStatus(ocMode).then(setOpenCodeStatus).catch(() => {});
+    }
+  };
+
+  const handleSelectWorkspace = async () => {
+    const selected = await agentBridge.selectWorkspace();
+    if (!selected || !activeSession) return;
+    setSessions((prev) =>
+      prev.map((s) => (s.id === activeSession.id ? { ...s, workspace: selected } : s))
+    );
+    showToast(`${t.toastWorkspaceSet} ${selected}`);
+  };
+
+  const handleRefreshStatus = async () => {
+    setIsRefreshingStatus(true);
+    try {
+      if (activeEngine === 'muse') {
+        const updated = await agentBridge.getUsage();
+        setUsage(updated);
+        showToast(t.toastQuotaRefreshed);
+      } else {
+        const ocMode = modeByEngine.opencode === 'custom_local' ? 'custom_local' : 'default';
+        const updated = await agentBridge.getOpenCodeStatus(ocMode);
+        setOpenCodeStatus(updated);
+        showToast(t.toastOpenCodeRefreshed);
+      }
+    } finally {
+      setIsRefreshingStatus(false);
+    }
+  };
+
+  const handleNewSession = () => {
+    const newSession: AgentSession = {
+      id: `sess_${Date.now().toString(36)}`,
+      title: t.newSession,
+      workspace: activeSession?.workspace ?? 'D:\\Projects\\my-app',
+      updatedAt: new Date().toISOString(),
+      engine: activeEngine,
+      mode: activeMode,
+      messages: [],
+      modifiedFiles: [],
+    };
+    setSessions((prev) => [newSession, ...prev]);
+    setActiveSessionId(newSession.id);
+  };
+
+  const handleDeleteSession = (id: string) => {
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (id === activeSessionId) {
+        if (next.length > 0) {
+          setActiveSessionId(next[0].id);
+          setActiveEngine(next[0].engine);
+        } else {
+          const fallback: AgentSession = {
+            id: `sess_${Date.now().toString(36)}`,
+            title: t.newSession,
+            workspace: 'D:\\Projects\\my-app',
+            updatedAt: new Date().toISOString(),
+            engine: activeEngine,
+            mode: activeMode,
+            messages: [],
+            modifiedFiles: [],
+          };
+          setActiveSessionId(fallback.id);
+          return [fallback];
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleSendPrompt = async (prompt: string, attachments: string[] = []) => {
+    if (!activeSession) return;
+    const now = new Date().toISOString();
+    const userMessage: ChatMessage = {
+      id: `msg_u_${Date.now().toString(36)}`,
+      role: 'user',
+      content: prompt,
+      timestamp: now,
+      engine: activeEngine,
+      mode: activeMode,
+      attachments: attachments.length > 0 ? attachments : undefined,
+    };
+
+    const isFresh = activeSession.messages.length === 0;
+    const derivedTitle = isFresh
+      ? prompt.slice(0, 42) + (prompt.length > 42 ? '…' : '')
+      : activeSession.title;
+
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              title: derivedTitle,
+              engine: activeEngine,
+              mode: activeMode,
+              updatedAt: now,
+              messages: [...s.messages, userMessage],
+            }
+          : s
+      )
+    );
+
+    await agentBridge.sendPrompt(activeSession.id, prompt, activeEngine, activeMode);
+  };
+
+  const handleStopExecution = async () => {
+    if (!activeSession) return;
+    await agentBridge.stopExecution(activeSession.id);
+  };
+
+  const handleApproval = async (requestId: string, action: ApprovalAction) => {
+    await agentBridge.respondApproval(requestId, action);
+    if (action === 'approve_all') {
+      showToast(t.toastApproveAll);
+    } else if (action === 'deny') {
+      showToast(t.toastDenied);
+    }
+  };
+
+  const handleQuickAction = (action: 'usage' | 'git_status' | 'clear_cache') => {
+    if (action === 'usage') {
+      void handleSendPrompt(
+        activeEngine === 'opencode'
+          ? 'Check active OpenCode model, provider and estimated session cost'
+          : 'Check my current Meta Muse token usage and quota'
+      );
+    } else if (action === 'git_status') {
+      void handleSendPrompt('Run git status and summarize modified files');
+    } else {
+      void handleSendPrompt('Clear cache directories (.vite, node_modules/.cache, dist)');
+    }
+  };
+
+  const handleUpdateSettings = (patch: Partial<AgentSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleResetApprovals = () => {
+    agentBridge.resetApprovalMemory();
+    showToast(t.toastApprovalsReset);
+  };
+
+  const backdropClass =
+    settings.glowIntensity === 'vivid' ? 'engine-backdrop-vivid' : 'engine-backdrop-subtle';
+  const isMuse = activeEngine === 'muse';
+
+  return (
+    <div
+      data-engine={activeEngine}
+      className={`${backdropClass} flex h-screen w-screen flex-col overflow-hidden text-slate-100`}
+    >
+      <Titlebar
+        workspace={activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+        onSelectWorkspace={handleSelectWorkspace}
+        engine={activeEngine}
+        onEngineChange={handleEngineChange}
+        mode={activeMode}
+        onModeChange={handleModeChange}
+        usage={usage}
+        openCodeStatus={openCodeStatus}
+        isRefreshingStatus={isRefreshingStatus}
+        onRefreshStatus={handleRefreshStatus}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((p) => !p)}
+        inspectorOpen={inspectorOpen}
+        onToggleInspector={() => setInspectorOpen((p) => !p)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        t={t}
+      />
+
+      {/* Main 3-Pane Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar
+          open={sidebarOpen}
+          engine={activeEngine}
+          sessions={sessions}
+          activeSessionId={activeSession?.id ?? ''}
+          onSelectSession={handleSelectSession}
+          onNewSession={handleNewSession}
+          onDeleteSession={handleDeleteSession}
+          onQuickAction={handleQuickAction}
+          isBusy={activeStatus !== 'idle'}
+          t={t}
+        />
+
+        {/* Center Main Area */}
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+            <div className="mx-auto max-w-4xl">
+              {!activeSession || activeSession.messages.length === 0 ? (
+                <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
+                  <MuseLogo className="mb-4 h-11 w-11" />
+                  <h1 className="text-[22px] font-semibold tracking-tight text-slate-100">
+                    {t.emptyTitle}
+                  </h1>
+                  <p className="mt-1.5 max-w-md text-[13.5px] leading-relaxed text-slate-400">
+                    {isMuse ? t.emptySubtitleMuse : t.emptySubtitleOpenCode}{' '}
+                    <span
+                      className={`font-mono text-[12px] ${
+                        isMuse ? 'text-cyan-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+                    </span>
+                    .
+                  </p>
+
+                  <div className="mt-7 grid w-full max-w-2xl gap-2.5 sm:grid-cols-3">
+                    {starterPrompts.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.title}
+                          type="button"
+                          onClick={() => handleSendPrompt(item.prompt)}
+                          className={`glass-surface group rounded-xl border border-slate-700/50 p-3.5 text-left transition-colors hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+                            isMuse ? 'hover:border-cyan-400/45' : 'hover:border-emerald-400/45'
+                          }`}
+                        >
+                          <Icon
+                            className={`mb-2 h-4 w-4 ${
+                              isMuse ? 'text-cyan-400/90' : 'text-emerald-400/90'
+                            }`}
+                          />
+                          <div className="text-[12.5px] font-medium text-slate-200 group-hover:text-white">
+                            {item.title}
+                          </div>
+                          <div className="mt-1 line-clamp-2 text-[11.5px] text-slate-500">
+                            {item.prompt}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-6 pb-4">
+                  {activeSession.messages.map((message) => {
+                    if (message.role === 'user') {
+                      return (
+                        <div key={message.id} className="flex justify-end">
+                          <div className="max-w-[82%] rounded-2xl rounded-tr-sm border border-slate-700/60 bg-slate-800/75 px-4 py-3 text-[13.5px] leading-relaxed text-slate-100 shadow-sm backdrop-blur-sm">
+                            {message.attachments && message.attachments.length > 0 && (
+                              <div className="mb-2 flex flex-wrap gap-1.5">
+                                {message.attachments.map((file) => (
+                                  <span
+                                    key={file}
+                                    className="inline-flex items-center gap-1 rounded bg-slate-900/75 px-2 py-0.5 font-mono text-[11px] text-cyan-300"
+                                  >
+                                    <Paperclip className="h-3 w-3" />
+                                    {file}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <p className="whitespace-pre-wrap">{message.content}</p>
+                            <div className="mt-1.5 flex items-center justify-end gap-2 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                              <span>{message.engine === 'opencode' ? 'OC' : 'M'}</span>
+                              <span>·</span>
+                              <span>{formatShortTime(message.timestamp)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const msgIsOpenCode = message.engine === 'opencode';
+
+                    return (
+                      <article
+                        key={message.id}
+                        className={`glass-surface rounded-xl border p-4 sm:p-5 ${
+                          msgIsOpenCode ? 'border-emerald-500/20' : 'border-slate-700/45'
+                        }`}
+                      >
+                        <div className="mb-3 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <div
+                              className={`flex h-6 w-6 items-center justify-center rounded-md ring-1 ring-inset ${
+                                msgIsOpenCode
+                                  ? 'bg-emerald-500/15 ring-emerald-400/30'
+                                  : 'bg-gradient-to-br from-cyan-500/20 to-violet-500/25 ring-cyan-400/25'
+                              }`}
+                            >
+                              {msgIsOpenCode ? (
+                                <Terminal className="h-3.5 w-3.5 text-emerald-300" />
+                              ) : (
+                                <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+                              )}
+                            </div>
+                            <span className="text-[12.5px] font-semibold text-slate-100">
+                              {msgIsOpenCode ? 'OpenCode Agent' : 'Muse Agent'}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              · {getModeLabel(message.engine ?? 'muse', message.mode)}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10.5px] text-slate-500 tabular-nums">
+                            {formatShortTime(message.timestamp)}
+                            {message.tokensUsed
+                              ? ` · ${message.tokensUsed.toLocaleString()} tok`
+                              : ''}
+                            {typeof message.costUsd === 'number'
+                              ? ` · ${formatUsd(message.costUsd)}`
+                              : ''}
+                          </span>
+                        </div>
+
+                        {message.logs && message.logs.length > 0 && (
+                          <ExecutionLogAccordion steps={message.logs} t={t} />
+                        )}
+
+                        {(message.content || message.isStreaming) && (
+                          <MarkdownRenderer
+                            content={message.content}
+                            isStreaming={message.isStreaming}
+                          />
+                        )}
+
+                        {message.approval && (
+                          <ApprovalCard
+                            approval={message.approval}
+                            onRespond={handleApproval}
+                            t={t}
+                          />
+                        )}
+                      </article>
+                    );
+                  })}
+                  <div ref={timelineEndRef} />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <Composer
+            engine={activeEngine}
+            status={activeStatus}
+            onSend={handleSendPrompt}
+            onStop={handleStopExecution}
+            workspace={activeSession?.workspace ?? 'D:\\Projects\\my-app'}
+            t={t}
+          />
+        </main>
+
+        <InspectorPanel
+          open={inspectorOpen}
+          engine={activeEngine}
+          rawLogs={activeLogs}
+          modifiedFiles={activeSession?.modifiedFiles ?? []}
+          autoScroll={settings.autoScrollLogs}
+          onToggleAutoScroll={() =>
+            handleUpdateSettings({ autoScrollLogs: !settings.autoScrollLogs })
+          }
+          onClearLogs={() =>
+            setRawLogs((prev) =>
+              activeSession ? prev.filter((l) => l.sessionId !== activeSession.id) : []
+            )
+          }
+          t={t}
+        />
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onUpdate={handleUpdateSettings}
+        onResetApprovals={handleResetApprovals}
+        onClose={() => setSettingsOpen(false)}
+        t={t}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          className={`glass-panel pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3.5 py-2 text-[12px] font-medium text-slate-100 shadow-lg ${
+            isMuse ? 'border-cyan-400/35' : 'border-emerald-400/35'
+          }`}
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
