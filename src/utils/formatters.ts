@@ -19,6 +19,14 @@ export function formatShortTime(isoString: string): string {
   });
 }
 
+export function isImagePath(filePath: string): boolean {
+  return /\.(png|jpe?g|gif|webp|bmp)$/i.test(filePath);
+}
+
+export function fileBaseName(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() || filePath;
+}
+
 export function shortenPath(fullPath: string): string {
   const normalized = fullPath.replace(/\\/g, '/');
   const parts = normalized.split('/').filter(Boolean);

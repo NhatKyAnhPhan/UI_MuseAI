@@ -178,6 +178,11 @@ export const agentBridge = {
     return (Array.isArray(selected) ? selected : [selected]).filter((path): path is string => typeof path === 'string');
   },
 
+  async saveClipboardImage(data: Uint8Array): Promise<string> {
+    if (!isTauri()) throw new Error('Pasting images into the composer is available in Muse Studio desktop.');
+    return invoke('save_clipboard_image', { data: Array.from(data) });
+  },
+
   async openWorkspace(workspace: string): Promise<void> {
     await invoke('open_workspace', { workspace });
   },

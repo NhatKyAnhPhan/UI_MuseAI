@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Paperclip, Send, Square, X } from 'lucide-react';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { Image as ImageIcon, Paperclip, Send, Square, X } from 'lucide-react';
 import type { AgentEngine, ExecutionStatus } from '../services/agentBridge';
 import type { Translations } from '../i18n/translations';
+import { fileBaseName, isImagePath } from '../utils/formatters';
 
 interface ComposerProps {
   engine: AgentEngine;
@@ -9,13 +12,27 @@ interface ComposerProps {
   onSend: (prompt: string, attachments: string[]) => void;
   onStop: () => void;
   onPickAttachments: () => Promise<string[]>;
+  onSaveImage: (data: Uint8Array) => Promise<string>;
+  onAttachmentError: (message: string) => void;
   workspace: string;
   t: Translations;
 }
 
-export function Composer({ engine, status, onSend, onStop, onPickAttachments, workspace, t }: ComposerProps) {
+export function Composer({
+  engine,
+  status,
+  onSend,
+  onStop,
+  onPickAttachments,
+  onSaveImage,
+  onAttachmentError,
+  workspace,
+  t,
+}: ComposerProps) {
   const [value, setValue] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [isSavingImage, setIsSavingImage] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const isMuse = engine === 'muse';
@@ -26,6 +43,110 @@ export function Composer({ engine, status, onSend, onStop, onPickAttachments, wo
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [value]);
+
+  // Desktop file drops are delivered by Tauri's native drag-drop events,
+  // which include the local file paths. HTML5 drag events are used in browser preview.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter') {
+          if (payload.paths.some(isImagePath)) setIsDragOver(true);
+        } else if (payload.type === 'leave') {
+          setIsDragOver(false);
+        } else if (payload.type === 'drop') {
+          setIsDragOver(false);
+          const imagePaths = payload.paths.filter(isImagePath);
+          if (imagePaths.length > 0) {
+            setAttachments((prev) => Array.from(new Set([...prev, ...imagePaths])));
+          }
+        }
+      })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        // Ignore drag-drop listener failures in restricted runtimes
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const addImageFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setIsSavingImage(true);
+    try {
+      const paths = await Promise.all(
+        files.map(async (file) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          return onSaveImage(bytes);
+        })
+      );
+      setAttachments((prev) => Array.from(new Set([...prev, ...paths])));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      onAttachmentError(`${t.imageSaveFailed}: ${detail}`);
+    } finally {
+      setIsSavingImage(false);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const images: File[] = [];
+    if (clipboard.items && clipboard.items.length > 0) {
+      for (const item of Array.from(clipboard.items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) images.push(file);
+        }
+      }
+    }
+    if (images.length === 0 && clipboard.files) {
+      for (const file of Array.from(clipboard.files)) {
+        if (file.type.startsWith('image/')) images.push(file);
+      }
+    }
+    if (images.length === 0) return;
+    e.preventDefault();
+    void addImageFiles(images);
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    setIsDragOver(false);
+    const imageFiles = Array.from(e.dataTransfer.files).filter((file) =>
+      file.type.startsWith('image/')
+    );
+    if (imageFiles.length > 0) {
+      void addImageFiles(imageFiles);
+    }
+  };
 
   const isRunning = status === 'running';
   const canSend = value.trim().length > 0 && !!workspace && !isRunning;
@@ -63,32 +184,65 @@ export function Composer({ engine, status, onSend, onStop, onPickAttachments, wo
     <div className="shrink-0 border-t border-slate-700/30 bg-[#070a10]/70 px-4 pb-4 pt-3 backdrop-blur-md">
       <div className="mx-auto max-w-4xl">
         <div
-          className={`glass-surface relative overflow-hidden rounded-xl border border-slate-700/60 transition-colors ${
-            isMuse
-              ? 'focus-within:border-cyan-400/55 focus-within:shadow-[0_0_24px_-12px_rgba(34,211,238,0.45)]'
-              : 'focus-within:border-emerald-400/55 focus-within:shadow-[0_0_24px_-12px_rgba(52,211,153,0.42)]'
+          onPaste={handlePaste}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`glass-surface relative overflow-hidden rounded-xl border transition-colors ${
+            isDragOver
+              ? isMuse
+                ? 'border-cyan-400/80'
+                : 'border-emerald-400/80'
+              : `border-slate-700/60 ${
+                  isMuse
+                    ? 'focus-within:border-cyan-400/55 focus-within:shadow-[0_0_24px_-12px_rgba(34,211,238,0.45)]'
+                    : 'focus-within:border-emerald-400/55 focus-within:shadow-[0_0_24px_-12px_rgba(52,211,153,0.42)]'
+                }`
           }`}
         >
-          {attachments.length > 0 && (
+          {isDragOver && (
+            <div
+              className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl border-2 border-dashed bg-slate-950/80 text-[12px] font-medium backdrop-blur-sm ${
+                isMuse ? 'border-cyan-400/70 text-cyan-200' : 'border-emerald-400/70 text-emerald-200'
+              }`}
+            >
+              <ImageIcon className="mr-2 h-4 w-4" />
+              {t.dropImageHint}
+            </div>
+          )}
+
+          {(attachments.length > 0 || isSavingImage) && (
             <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 px-3 pt-2.5 pb-2">
-              {attachments.map((file) => (
-                <span
-                  key={file}
-                  className={`inline-flex items-center gap-1.5 rounded bg-slate-800/90 px-2 py-0.5 font-mono text-[11px] ${
-                    isMuse ? 'text-cyan-200' : 'text-emerald-200'
-                  }`}
-                >
-                  <span className="max-w-[180px] truncate">{file.split(/[\\/]/).pop() || file}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((f) => f !== file))}
-                    aria-label={`Remove ${file}`}
-                    className="text-slate-400 hover:text-slate-100"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+              {isSavingImage && (
+                <span className="inline-flex items-center gap-1.5 rounded bg-slate-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-400">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-slate-400" />
+                  {t.imageSaving}
                 </span>
-              ))}
+              )}
+              {attachments.map((file) => {
+                const isImage = isImagePath(file);
+                return (
+                  <span
+                    key={file}
+                    title={file}
+                    className={`inline-flex items-center gap-1.5 rounded bg-slate-800/90 px-2 py-0.5 font-mono text-[11px] ${
+                      isMuse ? 'text-cyan-200' : 'text-emerald-200'
+                    }`}
+                  >
+                    {isImage ? <ImageIcon className="h-3 w-3 shrink-0" /> : <Paperclip className="h-3 w-3 shrink-0" />}
+                    <span className="max-w-[180px] truncate">{fileBaseName(file)}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((f) => f !== file))}
+                      aria-label={`Remove ${file}`}
+                      className="text-slate-400 hover:text-slate-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
 

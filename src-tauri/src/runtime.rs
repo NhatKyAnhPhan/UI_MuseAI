@@ -68,32 +68,89 @@ fn resolve_cli(input: &str) -> Result<PathBuf, String> {
     }
     let direct = PathBuf::from(input);
     if direct.is_file() {
-        return Ok(direct);
+        return Ok(resolve_shim_target(&direct).unwrap_or(direct));
     }
     if direct.components().count() > 1 || input.contains('\\') || input.contains('/') {
         return Err(format!("CLI was not found: {input}"));
     }
 
+    // Prefer native executables over shell shims across the entire PATH.
+    // npm's `.ps1`/`.cmd` wrappers fail with STATUS_CONTROL_C_EXIT (0xc000013a)
+    // when spawned from a GUI app with piped stdio, because they expect a console.
     let extensions = if cfg!(windows) {
-        vec!["exe", "ps1", "cmd", "bat"]
+        vec!["exe", "cmd", "bat", "ps1"]
     } else {
         vec![""]
     };
-    for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-        for extension in &extensions {
+    let path_dirs: Vec<PathBuf> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    for extension in &extensions {
+        for dir in &path_dirs {
             let candidate = if extension.is_empty() {
                 dir.join(input)
             } else {
                 dir.join(format!("{input}.{extension}"))
             };
-            if candidate.is_file() {
-                return Ok(candidate);
+            if !candidate.is_file() {
+                continue;
             }
+            if let Some(target) = resolve_shim_target(&candidate) {
+                return Ok(target);
+            }
+            return Ok(candidate);
         }
     }
     Err(format!(
         "Could not find '{input}' on PATH. Set its full path in Settings."
     ))
+}
+
+#[cfg(windows)]
+fn resolve_shim_target(shim: &Path) -> Option<PathBuf> {
+    // npm creates `.cmd` / `.ps1` wrappers that forward to a binary inside
+    // `node_modules/<package>/bin/<name>.exe`. Running those wrappers from a
+    // GUI app with piped stdio can fail with STATUS_CONTROL_C_EXIT (0xc000013a)
+    // or hang waiting for stdin, so launch the native binary directly.
+    let content = std::fs::read_to_string(shim).ok()?;
+    let base = shim.parent()?;
+    let marker = content.find("node_modules")?;
+    let tail = &content[marker..];
+    let end = tail
+        .find(|c: char| c == '"' || c == '\'' || c.is_whitespace())
+        .unwrap_or(tail.len());
+    let relative = tail[..end].trim_start_matches(|c| c == '/' || c == '\\');
+    let candidate = base.join(relative);
+    if candidate.is_file()
+        && candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false)
+    {
+        return Some(candidate);
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn resolve_shim_target(_shim: &Path) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_npm_shim_to_native_executable() {
+        let shim = PathBuf::from(r"C:\Users\Admin\AppData\Roaming\npm\opencode.cmd");
+        if shim.is_file() {
+            let resolved = resolve_cli("opencode").expect("opencode should resolve");
+            assert_eq!(
+                resolved.file_name().and_then(|name| name.to_str()),
+                Some("opencode.exe")
+            );
+        }
+    }
 }
 
 fn base_command(program: &Path, args: &[OsString]) -> Command {
@@ -311,6 +368,47 @@ fn prompt_file_path() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn image_extension(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if data.len() >= 6 && (&data[..6] == b"GIF87a" || &data[..6] == b"GIF89a") {
+        Some("gif")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else if data.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn save_clipboard_image(data: Vec<u8>) -> Result<String, String> {
+    const MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
+    if data.is_empty() {
+        return Err("The pasted image is empty.".into());
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err("The pasted image is too large (max 30 MB).".into());
+    }
+    let extension = image_extension(&data)
+        .ok_or("Unsupported image format. Use PNG, JPG, WebP, GIF or BMP.")?;
+    let dir = env::temp_dir().join("muse-studio-attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create attachment folder: {e}"))?;
+    let short_id = Uuid::new_v4().simple().to_string();
+    let file_name = format!(
+        "screenshot-{}-{}.{}",
+        Utc::now().format("%Y%m%d-%H%M%S"),
+        &short_id[..8],
+        extension
+    );
+    let path = dir.join(file_name);
+    std::fs::write(&path, &data).map_err(|e| format!("Could not save pasted image: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,
@@ -380,19 +478,16 @@ pub async fn send_prompt(
         command_args.extend(["--prompt-file".into(), prompt_path.as_os_str().to_owned()]);
         cleanup_prompt_file = Some(prompt_path);
     } else {
-        command_args.extend([
-            "run".into(),
-            "--format".into(),
-            "json".into(),
-            "--dir".into(),
-            workspace.clone().into(),
-        ]);
+        command_args.extend(["run".into(), "--format".into(), "json".into()]);
         if !cli_session_id.is_empty() {
             command_args.extend(["--session".into(), cli_session_id.clone().into()]);
         }
         for path in &attachments {
             command_args.extend(["--file".into(), path.into()]);
         }
+        // OpenCode's `run` command accepts the prompt as positional arguments.
+        // Its CLI does not support the `--dir` flag; current_dir selects the project.
+        command_args.push(prompt.clone().into());
         if mode == "custom_local" {
             let endpoint = open_code_endpoint.trim();
             let model = open_code_model.trim();
@@ -424,7 +519,6 @@ pub async fn send_prompt(
             let mut cmd = base_command(&program, &command_args);
             cmd.current_dir(&root)
                 .env("OPENCODE_CONFIG_CONTENT", config.to_string())
-                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             return start_run(
@@ -438,7 +532,7 @@ pub async fn send_prompt(
                 &workspace,
                 prompt_for_process,
                 cli_session_id,
-                true,
+                false,
                 None,
             )
             .await;
@@ -447,7 +541,6 @@ pub async fn send_prompt(
 
     let mut cmd = base_command(&program, &command_args);
     cmd.current_dir(&root)
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     start_run(
@@ -461,7 +554,7 @@ pub async fn send_prompt(
         &workspace,
         prompt_for_process,
         cli_session_id,
-        engine == "opencode",
+        false,
         cleanup_prompt_file,
     )
     .await
@@ -487,6 +580,14 @@ async fn start_run(
             return Err("This session already has a running turn.".into());
         }
     }
+    // An open stdin pipe makes shell shims wait forever for EOF, while a GUI
+    // child with no console can terminate on a control-C event. Close stdin
+    // unless the prompt is explicitly streamed through it.
+    command.stdin(if prompt_on_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     state
         .runs

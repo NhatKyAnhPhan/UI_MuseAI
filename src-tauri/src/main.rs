@@ -13,7 +13,8 @@ fn main() {
             runtime::muse_usage,
             runtime::git_status,
             runtime::get_workspace_changes,
-            runtime::open_workspace
+            runtime::open_workspace,
+            runtime::save_clipboard_image
         ])
         .run(tauri::generate_context!())
         .expect("Muse Studio failed to start");

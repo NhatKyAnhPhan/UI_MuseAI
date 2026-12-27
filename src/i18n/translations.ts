@@ -65,6 +65,9 @@ export interface Translations {
   placeholderWaiting: string;
   placeholderPrefix: string;
   attachFile: string;
+  imageSaving: string;
+  imageSaveFailed: string;
+  dropImageHint: string;
   statusIdle: string;
   statusRunning: string;
   statusWaiting: string;
@@ -169,7 +172,10 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     denied: 'Denied',
     placeholderWaiting: 'Respond to the approval card above to continue…',
     placeholderPrefix: 'Ask',
-    attachFile: 'Attach file or context',
+    attachFile: 'Attach file or paste screenshot (Ctrl+V)',
+    imageSaving: 'Saving image…',
+    imageSaveFailed: 'Could not attach image',
+    dropImageHint: 'Drop image here to attach',
     statusIdle: 'Idle',
     statusRunning: 'Running...',
     statusWaiting: 'Waiting Approval',
@@ -269,7 +275,10 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     denied: 'Đã từ chối',
     placeholderWaiting: 'Vui lòng phản hồi thẻ phê duyệt phía trên để tiếp tục…',
     placeholderPrefix: 'Hỏi',
-    attachFile: 'Đính kèm tệp hoặc ngữ cảnh',
+    attachFile: 'Đính kèm tệp hoặc dán ảnh chụp màn hình (Ctrl+V)',
+    imageSaving: 'Đang lưu ảnh…',
+    imageSaveFailed: 'Không thể đính kèm ảnh',
+    dropImageHint: 'Thả ảnh vào đây để đính kèm',
     statusIdle: 'Chờ lệnh',
     statusRunning: 'Đang chạy...',
     statusWaiting: 'Chờ phê duyệt',

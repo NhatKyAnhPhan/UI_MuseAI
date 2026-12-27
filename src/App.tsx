@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileCode2, FolderGit2, Paperclip, Sparkles, Terminal } from 'lucide-react';
+import { FileCode2, FolderGit2, Image as ImageIcon, Paperclip, Sparkles, Terminal } from 'lucide-react';
 import { Composer } from './components/Composer';
 import { ExecutionLogAccordion } from './components/ExecutionLogAccordion';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -25,7 +25,7 @@ import {
   type RawLogEntry,
   type TokenUsage,
 } from './services/agentBridge';
-import { formatShortTime } from './utils/formatters';
+import { fileBaseName, formatShortTime, isImagePath } from './utils/formatters';
 
 const STORAGE_SESSIONS_KEY = 'muse_studio_sessions_v3';
 const STORAGE_SETTINGS_KEY = 'muse_studio_settings_v3';
@@ -615,10 +615,15 @@ export default function App() {
                                 {message.attachments.map((file) => (
                                   <span
                                     key={file}
+                                    title={file}
                                     className="inline-flex items-center gap-1 rounded bg-slate-900/75 px-2 py-0.5 font-mono text-[11px] text-cyan-300"
                                   >
-                                    <Paperclip className="h-3 w-3" />
-                                    {file}
+                                    {isImagePath(file) ? (
+                                      <ImageIcon className="h-3 w-3 shrink-0" />
+                                    ) : (
+                                      <Paperclip className="h-3 w-3 shrink-0" />
+                                    )}
+                                    {fileBaseName(file)}
                                   </span>
                                 ))}
                               </div>
@@ -706,6 +711,8 @@ export default function App() {
               try { return await agentBridge.selectFiles(); }
               catch (error) { showToast(error instanceof Error ? error.message : String(error)); return []; }
             }}
+            onSaveImage={(data) => agentBridge.saveClipboardImage(data)}
+            onAttachmentError={showToast}
             t={t}
           />
         </main>
