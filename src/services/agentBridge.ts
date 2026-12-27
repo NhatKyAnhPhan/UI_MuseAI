@@ -68,6 +68,25 @@ export interface AgentSession {
   cliSessionId?: string;
 }
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface TerminalOutputEvent {
+  terminalId: string;
+  stream: 'stdout' | 'stderr';
+  data: string;
+}
+
+export interface TerminalDoneEvent {
+  terminalId: string;
+  exitCode: number;
+  cwd: string;
+}
+
 export interface RawLogEntry {
   id: string;
   sessionId: string;
@@ -187,6 +206,42 @@ export const agentBridge = {
     await invoke('open_workspace', { workspace });
   },
 
+  async listDirectory(workspace: string, relativePath: string): Promise<DirectoryEntry[]> {
+    if (!isTauri()) throw new Error('The file explorer is available in Muse Studio desktop.');
+    return invoke('list_directory', { workspace, relativePath });
+  },
+
+  async readWorkspaceFile(workspace: string, path: string): Promise<Uint8Array> {
+    if (!isTauri()) throw new Error('Local file preview is available in Muse Studio desktop.');
+    const response = await invoke<ArrayBuffer | Uint8Array | number[]>('read_workspace_file', { workspace, path });
+    if (response instanceof Uint8Array) return response;
+    if (response instanceof ArrayBuffer) return new Uint8Array(response);
+    return Uint8Array.from(response);
+  },
+
+  async openWorkspacePath(workspace: string, path: string): Promise<void> {
+    if (!isTauri()) throw new Error('Opening files is available in Muse Studio desktop.');
+    await invoke('open_workspace_path', { workspace, path });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauri()) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    await invoke('open_external_url', { url });
+  },
+
+  async terminalRun(terminalId: string, workspace: string, cwd: string, command: string): Promise<void> {
+    if (!isTauri()) throw new Error('The terminal is available in Muse Studio desktop.');
+    await invoke('terminal_run', { terminalId, workspace, cwd, command });
+  },
+
+  async terminalKill(terminalId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('terminal_kill', { terminalId });
+  },
+
   async gitStatus(workspace: string): Promise<string> {
     return invoke('git_status', { workspace });
   },
@@ -238,6 +293,14 @@ export const agentBridge = {
 
   onRawLog(callback: (entry: RawLogEntry) => void): () => void {
     return registerListener('agent-raw-log', callback);
+  },
+
+  onTerminalOutput(callback: (event: TerminalOutputEvent) => void): () => void {
+    return registerListener('terminal-output', callback);
+  },
+
+  onTerminalDone(callback: (event: TerminalDoneEvent) => void): () => void {
+    return registerListener('terminal-done', callback);
   },
 
 };

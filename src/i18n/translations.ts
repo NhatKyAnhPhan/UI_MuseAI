@@ -109,6 +109,71 @@ export interface Translations {
   toastDenied: string;
   toastApprovalsReset: string;
   toastEngineSwitched: string;
+  // View switcher
+  tabChat: string;
+  tabWorkspace: string;
+  // Workspace / Explorer
+  loading: string;
+  retry: string;
+  explorerTitle: string;
+  refreshExplorer: string;
+  emptyFolder: string;
+  workspaceTabHint: string;
+  workspaceEmptyTitle: string;
+  workspaceEmptyDesc: string;
+  workspaceWelcomeTitle: string;
+  workspaceWelcomeDesc: string;
+  toggleExplorer: string;
+  closeTab: string;
+  // Code viewer
+  copyCode: string;
+  wordWrap: string;
+  linesLabel: string;
+  binaryFile: string;
+  fileTruncated: string;
+  // Document preview
+  openExternally: string;
+  viewSource: string;
+  unsupportedPreviewTitle: string;
+  unsupportedPreview: string;
+  legacyOfficeTitle: string;
+  legacyOfficeHint: string;
+  pdfLoadFailed: string;
+  previousPage: string;
+  nextPage: string;
+  zoomIn: string;
+  zoomOut: string;
+  workbookLoadFailed: string;
+  emptySheet: string;
+  tableTruncated: string;
+  presentationLoadFailed: string;
+  documentLoadFailed: string;
+  // Localhost preview
+  openPreview: string;
+  previewTabTitle: string;
+  previewUrlPlaceholder: string;
+  previewGo: string;
+  previewReload: string;
+  previewOpenBrowser: string;
+  previewInvalidUrl: string;
+  previewEmptyTitle: string;
+  previewEmptyDesc: string;
+  deviceDesktop: string;
+  deviceTablet: string;
+  deviceMobile: string;
+  // Terminal
+  terminalTitle: string;
+  showTerminal: string;
+  hideTerminal: string;
+  terminalNew: string;
+  terminalClose: string;
+  terminalClear: string;
+  terminalStop: string;
+  terminalPlaceholder: string;
+  terminalRunning: string;
+  terminalWelcome: string;
+  terminalStopped: string;
+  resizeTerminal: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, Translations> = {
@@ -214,6 +279,70 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     toastDenied: 'Command denied',
     toastApprovalsReset: 'Approval memory reset',
     toastEngineSwitched: 'Switched engine to',
+    tabChat: 'Chat',
+    tabWorkspace: 'Workspace',
+    loading: 'Loading…',
+    retry: 'Retry',
+    explorerTitle: 'Explorer',
+    refreshExplorer: 'Refresh files',
+    emptyFolder: 'Empty folder',
+    workspaceTabHint: 'Open a file from the explorer',
+    workspaceEmptyTitle: 'Open a project folder',
+    workspaceEmptyDesc:
+      'Choose a folder to browse files, view source code and documents, run a localhost preview, and use the terminal.',
+    workspaceWelcomeTitle: 'Your workspace is ready',
+    workspaceWelcomeDesc:
+      'Pick a file in the Explorer to view its code or preview documents, open the localhost preview, or run commands in the terminal below.',
+    toggleExplorer: 'Toggle explorer',
+    closeTab: 'Close tab',
+    copyCode: 'Copy code',
+    wordWrap: 'Toggle word wrap',
+    linesLabel: 'lines',
+    binaryFile: 'This file looks like binary data and cannot be shown as text.',
+    fileTruncated: 'File is very large — only the first 20,000 lines are shown.',
+    openExternally: 'Open externally',
+    viewSource: 'Source',
+    unsupportedPreviewTitle: 'Preview not available',
+    unsupportedPreview:
+      'This file type cannot be previewed inside Muse Studio. Open it with the default desktop app instead.',
+    legacyOfficeTitle: 'Legacy Office format',
+    legacyOfficeHint:
+      'Legacy .doc/.ppt/.rtf files cannot be previewed inline. Re-save as .docx/.pptx or open the file externally.',
+    pdfLoadFailed: 'Could not load PDF.',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    workbookLoadFailed: 'Could not read this spreadsheet.',
+    emptySheet: 'This sheet is empty.',
+    tableTruncated: 'Large sheet — showing the first 800 rows and 80 columns.',
+    presentationLoadFailed: 'Could not render this presentation.',
+    documentLoadFailed: 'Could not render this document.',
+    openPreview: 'Preview',
+    previewTabTitle: 'Localhost Preview',
+    previewUrlPlaceholder: 'http://localhost:3000',
+    previewGo: 'Go',
+    previewReload: 'Reload',
+    previewOpenBrowser: 'Open in browser',
+    previewInvalidUrl: 'Enter a valid http:// or https:// URL.',
+    previewEmptyTitle: 'Preview your local app',
+    previewEmptyDesc:
+      'Start a dev server in the terminal (for example npm run dev), then open its localhost URL here.',
+    deviceDesktop: 'Desktop',
+    deviceTablet: 'Tablet',
+    deviceMobile: 'Mobile',
+    terminalTitle: 'Terminal',
+    showTerminal: 'Show terminal',
+    hideTerminal: 'Hide terminal',
+    terminalNew: 'New terminal',
+    terminalClose: 'Close terminal',
+    terminalClear: 'Clear terminal',
+    terminalStop: 'Stop',
+    terminalPlaceholder: 'Type a command and press Enter…',
+    terminalRunning: 'Running…',
+    terminalWelcome: 'Run a command in the project folder. Try "npm run dev", "git status" or "dir".',
+    terminalStopped: 'Command stopped.',
+    resizeTerminal: 'Drag to resize terminal',
   },
   vi: {
     collapseSidebar: 'Thu gọn thanh bên',
@@ -317,5 +446,69 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     toastDenied: 'Đã từ chối thực thi lệnh',
     toastApprovalsReset: 'Đã đặt lại bộ nhớ phê duyệt',
     toastEngineSwitched: 'Đã chuyển sang',
+    tabChat: 'Trò chuyện',
+    tabWorkspace: 'Không gian làm việc',
+    loading: 'Đang tải…',
+    retry: 'Thử lại',
+    explorerTitle: 'Trình duyệt tệp',
+    refreshExplorer: 'Làm mới danh sách tệp',
+    emptyFolder: 'Thư mục trống',
+    workspaceTabHint: 'Mở một tệp từ trình duyệt tệp',
+    workspaceEmptyTitle: 'Mở thư mục dự án',
+    workspaceEmptyDesc:
+      'Chọn thư mục để duyệt tệp, xem mã nguồn và tài liệu, chạy xem trước localhost và dùng terminal.',
+    workspaceWelcomeTitle: 'Không gian làm việc đã sẵn sàng',
+    workspaceWelcomeDesc:
+      'Chọn một tệp trong Trình duyệt tệp để xem mã hoặc xem trước tài liệu, mở tab xem trước localhost, hoặc chạy lệnh trong terminal bên dưới.',
+    toggleExplorer: 'Ẩn/hiện trình duyệt tệp',
+    closeTab: 'Đóng thẻ',
+    copyCode: 'Sao chép mã',
+    wordWrap: 'Bật/tắt xuống dòng',
+    linesLabel: 'dòng',
+    binaryFile: 'Tệp có vẻ là dữ liệu nhị phân nên không thể hiển thị dưới dạng văn bản.',
+    fileTruncated: 'Tệp rất lớn — chỉ hiển thị 20.000 dòng đầu tiên.',
+    openExternally: 'Mở bằng ứng dụng ngoài',
+    viewSource: 'Mã nguồn',
+    unsupportedPreviewTitle: 'Không hỗ trợ xem trước',
+    unsupportedPreview:
+      'Không thể xem trước loại tệp này trong Muse Studio. Hãy mở bằng ứng dụng mặc định của hệ điều hành.',
+    legacyOfficeTitle: 'Định dạng Office cũ',
+    legacyOfficeHint:
+      'Không thể xem trước trực tiếp tệp .doc/.ppt/.rtf cũ. Hãy lưu lại dưới dạng .docx/.pptx hoặc mở bằng ứng dụng ngoài.',
+    pdfLoadFailed: 'Không thể tải PDF.',
+    previousPage: 'Trang trước',
+    nextPage: 'Trang sau',
+    zoomIn: 'Phóng to',
+    zoomOut: 'Thu nhỏ',
+    workbookLoadFailed: 'Không thể đọc bảng tính này.',
+    emptySheet: 'Trang tính này trống.',
+    tableTruncated: 'Bảng tính lớn — chỉ hiển thị 800 dòng và 80 cột đầu tiên.',
+    presentationLoadFailed: 'Không thể hiển thị bài trình chiếu này.',
+    documentLoadFailed: 'Không thể hiển thị tài liệu này.',
+    openPreview: 'Xem trước',
+    previewTabTitle: 'Xem trước Localhost',
+    previewUrlPlaceholder: 'http://localhost:3000',
+    previewGo: 'Mở',
+    previewReload: 'Tải lại',
+    previewOpenBrowser: 'Mở trong trình duyệt',
+    previewInvalidUrl: 'Nhập URL http:// hoặc https:// hợp lệ.',
+    previewEmptyTitle: 'Xem trước ứng dụng cục bộ',
+    previewEmptyDesc:
+      'Hãy khởi động máy chủ dev trong terminal (ví dụ npm run dev), sau đó mở địa chỉ localhost của nó tại đây.',
+    deviceDesktop: 'Máy tính',
+    deviceTablet: 'Máy tính bảng',
+    deviceMobile: 'Điện thoại',
+    terminalTitle: 'Terminal',
+    showTerminal: 'Hiện terminal',
+    hideTerminal: 'Ẩn terminal',
+    terminalNew: 'Terminal mới',
+    terminalClose: 'Đóng terminal',
+    terminalClear: 'Xóa terminal',
+    terminalStop: 'Dừng',
+    terminalPlaceholder: 'Nhập lệnh và nhấn Enter…',
+    terminalRunning: 'Đang chạy…',
+    terminalWelcome: 'Chạy lệnh trong thư mục dự án. Thử "npm run dev", "git status" hoặc "dir".',
+    terminalStopped: 'Đã dừng lệnh.',
+    resizeTerminal: 'Kéo để đổi kích thước terminal',
   },
 };

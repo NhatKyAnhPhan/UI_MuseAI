@@ -1,4 +1,5 @@
 import {createRoot} from 'react-dom/client';
+import 'highlight.js/styles/vs2015.css';
 import App from './App.tsx';
 import './index.css';
 

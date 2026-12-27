@@ -7,7 +7,8 @@ import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { MuseLogo } from './components/MuseLogo';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
-import { Titlebar } from './components/Titlebar';
+import { Titlebar, type MainView } from './components/Titlebar';
+import { WorkspaceView } from './components/workspace/WorkspaceView';
 import { TRANSLATIONS } from './i18n/translations';
 import {
   agentBridge,
@@ -90,6 +91,7 @@ export default function App() {
   });
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [statusBySession, setStatusBySession] = useState<Record<string, ExecutionStatus>>({});
+  const [mainView, setMainView] = useState<MainView>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -522,6 +524,8 @@ export default function App() {
         workspace={activeSession?.workspace ?? ''}
         onSelectWorkspace={handleSelectWorkspace}
         onOpenWorkspace={handleOpenWorkspace}
+        activeView={mainView}
+        onViewChange={setMainView}
         engine={activeEngine}
         onEngineChange={handleEngineChange}
         mode={activeMode}
@@ -540,21 +544,24 @@ export default function App() {
 
       {/* Main 3-Pane Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          open={sidebarOpen}
-          engine={activeEngine}
-          sessions={sessions}
-          activeSessionId={activeSession?.id ?? ''}
-          onSelectSession={handleSelectSession}
-          onNewSession={handleNewSession}
-          onDeleteSession={handleDeleteSession}
-          onQuickAction={handleQuickAction}
-          isBusy={activeStatus !== 'idle'}
-          t={t}
-        />
+        <div className={mainView === 'chat' ? 'flex h-full min-h-0 shrink-0' : 'hidden'}>
+          <Sidebar
+            open={sidebarOpen}
+            engine={activeEngine}
+            sessions={sessions}
+            activeSessionId={activeSession?.id ?? ''}
+            onSelectSession={handleSelectSession}
+            onNewSession={handleNewSession}
+            onDeleteSession={handleDeleteSession}
+            onQuickAction={handleQuickAction}
+            isBusy={activeStatus !== 'idle'}
+            t={t}
+          />
+        </div>
 
-        {/* Center Main Area */}
-        <main className="relative flex min-w-0 flex-1 flex-col">
+        {/* Center Main Area: Chat and Workspace stay mounted (hidden when inactive) */}
+        <div className="relative flex min-w-0 flex-1 flex-col">
+        <main className={mainView === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
             <div className="mx-auto max-w-4xl">
               {!activeSession || activeSession.messages.length === 0 ? (
@@ -717,22 +724,35 @@ export default function App() {
           />
         </main>
 
-        <InspectorPanel
-          open={inspectorOpen}
-          engine={activeEngine}
-          rawLogs={activeLogs}
-          modifiedFiles={activeSession?.modifiedFiles ?? []}
-          autoScroll={settings.autoScrollLogs}
-          onToggleAutoScroll={() =>
-            handleUpdateSettings({ autoScrollLogs: !settings.autoScrollLogs })
-          }
-          onClearLogs={() =>
-            setRawLogs((prev) =>
-              activeSession ? prev.filter((l) => l.sessionId !== activeSession.id) : []
-            )
-          }
-          t={t}
-        />
+        <div className={mainView === 'workspace' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          <WorkspaceView
+            workspace={activeSession?.workspace ?? ''}
+            engine={activeEngine}
+            t={t}
+            onSelectWorkspace={handleSelectWorkspace}
+            showToast={showToast}
+          />
+        </div>
+        </div>
+
+        <div className={mainView === 'chat' ? 'flex h-full min-h-0 shrink-0' : 'hidden'}>
+          <InspectorPanel
+            open={inspectorOpen}
+            engine={activeEngine}
+            rawLogs={activeLogs}
+            modifiedFiles={activeSession?.modifiedFiles ?? []}
+            autoScroll={settings.autoScrollLogs}
+            onToggleAutoScroll={() =>
+              handleUpdateSettings({ autoScrollLogs: !settings.autoScrollLogs })
+            }
+            onClearLogs={() =>
+              setRawLogs((prev) =>
+                activeSession ? prev.filter((l) => l.sessionId !== activeSession.id) : []
+              )
+            }
+            t={t}
+          />
+        </div>
       </div>
 
       <SettingsModal

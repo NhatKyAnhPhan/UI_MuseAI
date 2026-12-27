@@ -1,6 +1,8 @@
 import {
+  Code2,
   Cpu,
   FolderOpen,
+  MessageSquare,
   PanelLeft,
   PanelRight,
   RefreshCw,
@@ -22,10 +24,14 @@ import type { Translations } from '../i18n/translations';
 import { shortenPath } from '../utils/formatters';
 import { MuseLogo } from './MuseLogo';
 
+export type MainView = 'chat' | 'workspace';
+
 interface TitlebarProps {
   workspace: string;
   onSelectWorkspace: () => void;
   onOpenWorkspace: () => void;
+  activeView: MainView;
+  onViewChange: (view: MainView) => void;
   engine: AgentEngine;
   onEngineChange: (engine: AgentEngine) => void;
   mode: AgentMode;
@@ -46,6 +52,8 @@ export function Titlebar({
   workspace,
   onSelectWorkspace,
   onOpenWorkspace,
+  activeView,
+  onViewChange,
   engine,
   onEngineChange,
   mode,
@@ -78,17 +86,19 @@ export function Titlebar({
 
       {/* Left: Sidebar Toggle, Brand & Workspace Picker */}
       <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          title={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
-          aria-label={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
-          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
-            sidebarOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PanelLeft className="h-4 w-4" />
-        </button>
+        {activeView === 'chat' && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            title={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
+            aria-label={sidebarOpen ? t.collapseSidebar : t.expandSidebar}
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+              sidebarOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+        )}
 
         <div className="flex shrink-0 items-center gap-2 pr-0.5">
           <MuseLogo className="h-6 w-6 shrink-0" />
@@ -123,6 +133,48 @@ export function Titlebar({
             }`}
           >
             <FolderOpen className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Main view switcher: Chat ↔ Workspace (code viewer, preview, terminal) */}
+        <div
+          role="tablist"
+          aria-label="Main view"
+          className="ml-0.5 flex shrink-0 items-center rounded-lg border border-slate-700/55 bg-slate-950/70 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'chat'}
+            onClick={() => onViewChange('chat')}
+            title={t.tabChat}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 ${
+              activeView === 'chat'
+                ? isMuse
+                  ? 'bg-gradient-to-r from-cyan-500/22 to-violet-500/25 text-cyan-200 shadow-sm ring-1 ring-inset ring-cyan-400/35 focus-visible:ring-cyan-400'
+                  : 'bg-gradient-to-r from-emerald-500/22 to-slate-600/35 text-emerald-200 shadow-sm ring-1 ring-inset ring-emerald-400/35 focus-visible:ring-emerald-400'
+                : 'text-slate-400 hover:text-slate-200 focus-visible:ring-slate-400'
+            }`}
+          >
+            <MessageSquare className="h-3 w-3" />
+            <span className="hidden sm:inline">{t.tabChat}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'workspace'}
+            onClick={() => onViewChange('workspace')}
+            title={t.tabWorkspace}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 ${
+              activeView === 'workspace'
+                ? isMuse
+                  ? 'bg-gradient-to-r from-cyan-500/22 to-violet-500/25 text-cyan-200 shadow-sm ring-1 ring-inset ring-cyan-400/35 focus-visible:ring-cyan-400'
+                  : 'bg-gradient-to-r from-emerald-500/22 to-slate-600/35 text-emerald-200 shadow-sm ring-1 ring-inset ring-emerald-400/35 focus-visible:ring-emerald-400'
+                : 'text-slate-400 hover:text-slate-200 focus-visible:ring-slate-400'
+            }`}
+          >
+            <Code2 className="h-3 w-3" />
+            <span className="hidden sm:inline">{t.tabWorkspace}</span>
           </button>
         </div>
       </div>
@@ -292,17 +344,19 @@ export function Titlebar({
           <Settings className="h-4 w-4" />
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleInspector}
-          title={inspectorOpen ? t.hideInspector : t.showInspector}
-          aria-label={inspectorOpen ? t.hideInspector : t.showInspector}
-          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
-            inspectorOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PanelRight className="h-4 w-4" />
-        </button>
+        {activeView === 'chat' && (
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            title={inspectorOpen ? t.hideInspector : t.showInspector}
+            aria-label={inspectorOpen ? t.hideInspector : t.showInspector}
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-slate-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400 ${
+              inspectorOpen ? accentIconCls : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
+        )}
       </div>
     </header>
   );
