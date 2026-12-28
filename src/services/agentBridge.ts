@@ -7,7 +7,34 @@ export type MuseMode = 'fast' | 'wonder_full';
 export type OpenCodeMode = 'default' | 'custom_local';
 export type AgentMode = MuseMode | OpenCodeMode;
 export type AppLanguage = 'en' | 'vi';
-export type ExecutionStatus = 'idle' | 'running';
+export type ExecutionStatus = 'idle' | 'running' | 'waiting_approval';
+
+export interface InteractiveFieldOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface InteractiveField {
+  key: string;
+  type: string;
+  title?: string;
+  description?: string;
+  required?: boolean;
+  options?: InteractiveFieldOption[];
+  default?: unknown;
+}
+
+export interface InteractiveRequest {
+  id: string;
+  sessionId: string;
+  kind: 'permission' | 'form';
+  title: string;
+  description?: string | null;
+  action?: string | null;
+  resources?: string[];
+  fields?: InteractiveField[];
+}
 export type FileChangeStatus = 'M' | 'A' | 'D';
 
 export interface TokenUsage {
@@ -118,7 +145,9 @@ export type StreamEvent =
   | { type: 'log_step'; sessionId: string; messageId: string; step: ExecutionLogStep }
   | { type: 'files_updated'; sessionId: string; files: ModifiedFile[] }
   | { type: 'opencode_status_updated'; status: OpenCodeStatus }
-  | { type: 'cli_error'; sessionId: string; engine: AgentEngine; detail: string; retryAfterMs?: number; isQuotaError: boolean; errorType?: string | null }
+  | { type: 'cli_error'; sessionId: string; engine: AgentEngine; detail: string; retryAfterMs?: number | null; retryAt?: number | null; isQuotaError: boolean; errorType?: string | null }
+  | { type: 'interactive_request'; sessionId: string; requestId: string; kind: 'permission' | 'form'; title: string; description?: string | null; action?: string | null; resources?: string[]; fields?: InteractiveField[] }
+  | { type: 'interactive_resolved'; sessionId: string; requestId: string }
   | { type: 'message_complete'; sessionId: string; messageId: string; tokensUsed: number; costUsd?: number; stopped?: boolean }
   | { type: 'status_changed'; sessionId: string; status: ExecutionStatus };
 
@@ -281,6 +310,17 @@ export const agentBridge = {
 
   async stopExecution(sessionId: string): Promise<void> {
     await invoke('stop_execution', { sessionId });
+  },
+
+  async respondInteractive(params: {
+    workspace: string;
+    cliSessionId: string;
+    requestId: string;
+    kind: 'permission' | 'form';
+    decision?: 'once' | 'always' | 'reject';
+    answer?: Record<string, string | number | boolean | string[]>;
+  }): Promise<void> {
+    await invoke('respond_interactive', params);
   },
 
   async getOpenCodeStatus(): Promise<OpenCodeStatus> {

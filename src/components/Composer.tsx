@@ -148,7 +148,8 @@ export function Composer({
     }
   };
 
-  const isRunning = status === 'running';
+  const isWaiting = status === 'waiting_approval';
+  const isRunning = status === 'running' || isWaiting;
   const canSend = value.trim().length > 0 && !!workspace && !isRunning;
 
   const handleSubmit = () => {
@@ -168,10 +169,15 @@ export function Composer({
     }
   };
 
-  const statusText = status === 'running' ? t.statusRunning : t.statusIdle;
+  const statusText = isWaiting
+    ? t.statusWaiting
+    : status === 'running'
+      ? t.statusRunning
+      : t.statusIdle;
 
-  const statusColor =
-    status === 'running'
+  const statusColor = isWaiting
+    ? 'text-amber-300'
+    : status === 'running'
       ? isMuse
         ? 'text-cyan-300'
         : 'text-emerald-300'
@@ -277,11 +283,13 @@ export function Composer({
                 {status !== 'idle' && (
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      status === 'running'
-                        ? isMuse
-                          ? 'animate-pulse bg-cyan-400'
-                          : 'animate-pulse bg-emerald-400'
-                        : 'bg-amber-400'
+                      isWaiting
+                        ? 'animate-pulse bg-amber-400'
+                        : status === 'running'
+                          ? isMuse
+                            ? 'animate-pulse bg-cyan-400'
+                            : 'animate-pulse bg-emerald-400'
+                          : 'bg-amber-400'
                     }`}
                   />
                 )}

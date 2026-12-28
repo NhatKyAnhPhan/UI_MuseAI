@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod opencode_server;
 mod runtime;
 mod terminal;
 mod workspace;
@@ -12,6 +13,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             runtime::send_prompt,
             runtime::stop_execution,
+            runtime::respond_interactive,
             runtime::get_open_code_status,
             runtime::open_code_auth_login,
             runtime::list_open_code_models,

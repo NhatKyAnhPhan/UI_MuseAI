@@ -61,6 +61,27 @@ export interface Translations {
   approved: string;
   approvedAll: string;
   denied: string;
+  // CLI Errors
+  errorQuotaTitle: string;
+  errorGenericTitle: string;
+  errorRecoversAt: string;
+  errorReadyToRetry: string;
+  errorHintQuota: string;
+  errorClose: string;
+  errorToastQuota: string;
+  errorToastGeneric: string;
+  // Interactive prompts (permissions & questions)
+  interactivePermissionTitle: string;
+  interactiveAllowOnce: string;
+  interactiveAllowAlways: string;
+  interactiveReject: string;
+  interactiveActionLabel: string;
+  interactiveResourcesLabel: string;
+  interactiveQuestionTitle: string;
+  interactiveSubmit: string;
+  interactiveCancel: string;
+  interactiveTextPlaceholder: string;
+  interactiveRespondHint: string;
   // Composer
   placeholderWaiting: string;
   placeholderPrefix: string;
@@ -235,6 +256,25 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     approved: 'Approved',
     approvedAll: 'Approved (Session All)',
     denied: 'Denied',
+    errorQuotaTitle: 'Usage / token limit reached',
+    errorGenericTitle: 'CLI reported an error',
+    errorRecoversAt: 'Estimated recovery',
+    errorReadyToRetry: 'Limit window has passed — you can try again now',
+    errorHintQuota: 'Switch to an available model, connect a provider, or wait until the reset time above.',
+    errorClose: 'Dismiss',
+    errorToastQuota: 'Usage limit reached — check recovery time',
+    errorToastGeneric: 'CLI error — see details above',
+    interactivePermissionTitle: 'OpenCode requests permission',
+    interactiveAllowOnce: 'Allow once',
+    interactiveAllowAlways: 'Always allow',
+    interactiveReject: 'Reject',
+    interactiveActionLabel: 'Action',
+    interactiveResourcesLabel: 'Targets',
+    interactiveQuestionTitle: 'OpenCode needs your choice',
+    interactiveSubmit: 'Submit answer',
+    interactiveCancel: 'Cancel',
+    interactiveTextPlaceholder: 'Type your answer…',
+    interactiveRespondHint: 'Choose an option below to continue the run',
     placeholderWaiting: 'Respond to the approval card above to continue…',
     placeholderPrefix: 'Ask',
     attachFile: 'Attach file or paste screenshot (Ctrl+V)',
@@ -402,6 +442,25 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     approved: 'Đã phê duyệt',
     approvedAll: 'Đã duyệt tất cả (cả phiên)',
     denied: 'Đã từ chối',
+    errorQuotaTitle: 'Đã hết hạn mức sử dụng / token',
+    errorGenericTitle: 'CLI báo lỗi',
+    errorRecoversAt: 'Dự kiến khôi phục lúc',
+    errorReadyToRetry: 'Đã qua thời gian giới hạn — bạn có thể thử lại ngay',
+    errorHintQuota: 'Đổi sang model còn dùng được, kết nối provider hoặc đợi đến thời gian khôi phục bên trên.',
+    errorClose: 'Đóng',
+    errorToastQuota: 'Đã hết hạn mức — xem thời gian khôi phục phía trên',
+    errorToastGeneric: 'CLI báo lỗi — xem chi tiết phía trên',
+    interactivePermissionTitle: 'OpenCode cần phê duyệt',
+    interactiveAllowOnce: 'Cho phép 1 lần',
+    interactiveAllowAlways: 'Luôn cho phép',
+    interactiveReject: 'Từ chối',
+    interactiveActionLabel: 'Hành động',
+    interactiveResourcesLabel: 'Mục tiêu',
+    interactiveQuestionTitle: 'OpenCode cần bạn lựa chọn',
+    interactiveSubmit: 'Gửi lựa chọn',
+    interactiveCancel: 'Hủy',
+    interactiveTextPlaceholder: 'Nhập câu trả lời…',
+    interactiveRespondHint: 'Chọn một phương án bên dưới để tiếp tục',
     placeholderWaiting: 'Vui lòng phản hồi thẻ phê duyệt phía trên để tiếp tục…',
     placeholderPrefix: 'Hỏi',
     attachFile: 'Đính kèm tệp hoặc dán ảnh chụp màn hình (Ctrl+V)',

@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{Local, TimeZone, Utc};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -17,12 +17,15 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::opencode_server;
+
 static EVENT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct AgentState {
-    runs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
-    open_code: Arc<Mutex<Value>>,
+    pub(crate) runs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    pub(crate) open_code: Arc<Mutex<Value>>,
+    pub(crate) opencode_servers: Arc<Mutex<opencode_server::ServerState>>,
 }
 
 impl Default for AgentState {
@@ -35,6 +38,7 @@ impl Default for AgentState {
                 "reportedCostUsd": null,
                 "sessionTokens": null
             }))),
+            opencode_servers: Arc::new(Mutex::new(opencode_server::ServerState::default())),
         }
     }
 }
@@ -43,11 +47,15 @@ fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
 
-fn emit_stream(app: &AppHandle, event: Value) {
+fn now_ms() -> u64 {
+    Utc::now().timestamp_millis().max(0) as u64
+}
+
+pub(crate) fn emit_stream(app: &AppHandle, event: Value) {
     let _ = app.emit("agent-stream", event);
 }
 
-fn emit_raw(app: &AppHandle, session_id: &str, engine: &str, level: &str, payload: &str) {
+pub(crate) fn emit_raw(app: &AppHandle, session_id: &str, engine: &str, level: &str, payload: &str) {
     let _ = app.emit(
         "agent-raw-log",
         json!({
@@ -61,104 +69,330 @@ fn emit_raw(app: &AppHandle, session_id: &str, engine: &str, level: &str, payloa
     );
 }
 
-fn emit_cli_error(app: &AppHandle, session_id: &str, engine: &str, line: &str) {
-    let lower = line.to_ascii_lowercase();
-    let is_quota_error = [
-        "quota", "free-limit", "limit reached", "token limit", "usage limit", "rate limit",
-        "out of tokens", "no tokens remaining", "exhausted", "insufficient credits",
-        "out of credits", "no credits", "billing", "payment required", "http 429", "status 429",
+pub(crate) struct CliErrorInfo {
+    pub detail: String,
+    pub is_quota_error: bool,
+    pub retry_at_ms: Option<u64>,
+    pub error_type: Option<String>,
+}
+
+fn is_quota_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "quota", "free-limit", "free usage limit", "free messages", "limit reached",
+        "token limit", "usage limit", "rate limit", "spend limit", "out of tokens",
+        "no tokens remaining", "exhausted", "insufficient credits", "out of credits",
+        "no credits", "billing", "payment required", "http 429", "status 429", "429",
+        "resets at", "retry after", "try again in", "throttl", "ratelimit", "overloaded",
     ]
     .iter()
-    .any(|needle| lower.contains(needle));
-    let parsed = serde_json::from_str::<Value>(line).ok();
-    let is_structured_error = parsed.as_ref().is_some_and(|value| {
-        object_text(value, &["type", "event", "kind"]).is_some_and(|kind| kind.eq_ignore_ascii_case("error"))
+    .any(|needle| lower.contains(needle))
+}
+
+fn parse_epoch_ms(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp_millis().max(0) as u64);
+    }
+    if let Ok(seconds) = text.parse::<u64>() {
+        return Some(if seconds > 10_000_000_000 {
+            seconds
+        } else {
+            seconds.saturating_mul(1000)
+        });
+    }
+    None
+}
+
+fn parse_duration_to_ms(raw: &str, unit: &str) -> Option<u64> {
+    let value = raw.trim().parse::<u64>().ok()?;
+    let multiplier = match unit.to_ascii_lowercase().as_str() {
+        "ms" => 1,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1000,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000,
+        "d" | "day" | "days" => 86_400_000,
+        _ => return None,
+    };
+    Some(value.saturating_mul(multiplier))
+}
+
+fn parse_reset_time_from_text(text: &str, now: u64) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+
+    // "Resets at 2026-12-28T12:34:56Z" (ISO timestamp inside a message)
+    if let Some(pos) = lower.find("resets at ") {
+        let rest = text[pos + "resets at ".len()..].trim_start();
+        let token: String = rest
+            .chars()
+            .take_while(|c| !matches!(c, '.' | ',' | ';' | ')' | ']' | '"' | ' '))
+            .collect();
+        if let Some(epoch) = parse_epoch_ms(&token) {
+            return Some(epoch);
+        }
+    }
+
+    // "Resets at 07:30" / "resets at 7:30 PM" (local clock time shown by the CLI)
+    if let Some(pos) = lower.find("resets at ") {
+        let rest = &lower[pos + "resets at ".len()..];
+        let bytes = rest.as_bytes();
+        let mut idx = 0;
+        while idx + 4 < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx > 0 && idx + 1 < bytes.len() && bytes[idx] == b':' {
+            let hour = rest[..idx].parse::<u32>().ok()?;
+            let mut min_idx = idx + 1;
+            while min_idx < bytes.len() && bytes[min_idx].is_ascii_digit() {
+                min_idx += 1;
+            }
+            let minute = rest[idx + 1..min_idx].parse::<u32>().ok()?;
+            let tail = &rest[min_idx..min_idx + 8.min(rest.len() - min_idx)];
+            let is_pm = tail.contains("pm");
+            let hour = if is_pm && hour < 12 { hour + 12 } else { hour };
+            if hour < 24 && minute < 60 {
+                let current = Local.timestamp_millis_opt(now as i64).single()?;
+                let mut target = current
+                    .date_naive()
+                    .and_hms_opt(hour, minute, 0)?
+                    .and_local_timezone(Local)
+                    .single()?;
+                if target.timestamp_millis() <= now as i64 {
+                    target = target + chrono::Duration::days(1);
+                }
+                return Some(target.timestamp_millis().max(0) as u64);
+            }
+        }
+    }
+
+    // "Retry after 5m" / "Try again in 2h 15m" / "Try again shortly"
+    for prefix in ["retry after ", "try again in ", "available in "] {
+        if let Some(pos) = lower.find(prefix) {
+            let rest = &lower[pos + prefix.len()..];
+            let mut total = 0u64;
+            let mut found = false;
+            for token in rest.split(|c: char| !c.is_ascii_alphanumeric()) {
+                if token.is_empty() {
+                    continue;
+                }
+                let split = token
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(token.len());
+                if split == 0 {
+                    continue;
+                }
+                if let Some(ms) = parse_duration_to_ms(&token[..split], &token[split..]) {
+                    total = total.saturating_add(ms);
+                    found = true;
+                }
+                if token == "shortly" {
+                    return Some(now.saturating_add(60_000));
+                }
+            }
+            if found && total > 0 {
+                return Some(now.saturating_add(total));
+            }
+        }
+    }
+    None
+}
+
+fn find_retry_at(value: &Value, depth: usize, now: u64) -> Option<u64> {
+    if depth > 12 {
+        return None;
+    }
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object {
+                let lower = key.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "retryafterms" | "retry_after_ms" | "retryafter" | "retry_after" | "retryafterhint"
+                ) {
+                    if let Some(number) = child.as_u64().or_else(|| child.as_str().and_then(|t| t.parse().ok())) {
+                        // OpenCode uses milliseconds; small values are seconds.
+                        let ms = if number <= 1000 {
+                            number.saturating_mul(1000)
+                        } else {
+                            number
+                        };
+                        return Some(now.saturating_add(ms));
+                    }
+                    if let Some(text) = child.as_str() {
+                        if let Some(epoch) = parse_reset_time_from_text(text, now) {
+                            return Some(epoch);
+                        }
+                    }
+                }
+                if matches!(lower.as_str(), "resetsat" | "resetat" | "nextretryat" | "at" | "next") {
+                    if let Some(text) = child.as_str() {
+                        if let Some(epoch) = parse_epoch_ms(text) {
+                            return Some(if epoch <= 10_000_000_000 {
+                                now.saturating_add(epoch)
+                            } else {
+                                epoch
+                            });
+                        }
+                        if let Some(epoch) = parse_reset_time_from_text(text, now) {
+                            return Some(epoch);
+                        }
+                    }
+                    if let Some(number) = child.as_u64() {
+                        return Some(if number > 10_000_000_000 {
+                            number
+                        } else {
+                            now.saturating_add(number)
+                        });
+                    }
+                }
+                if let Some(epoch) = find_retry_at(child, depth + 1, now) {
+                    return Some(epoch);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_retry_at(item, depth + 1, now)),
+        Value::String(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|nested| find_retry_at(&nested, depth + 1, now))
+            .or_else(|| parse_reset_time_from_text(text, now)),
+        _ => None,
+    }
+}
+
+fn find_error_message(value: &Value, depth: usize) -> Option<String> {
+    if depth > 12 {
+        return None;
+    }
+    match value {
+        Value::Object(object) => {
+            if let Some(error) = object.get("error") {
+                if let Some(message) = find_error_message(error, depth + 1) {
+                    return Some(message);
+                }
+            }
+            if let Some(message) = object.get("message").and_then(Value::as_str) {
+                if !message.trim().is_empty() {
+                    return Some(message.to_string());
+                }
+            }
+            if let Some(message) = object.get("data").and_then(|d| d.get("message")).and_then(Value::as_str) {
+                return Some(message.to_string());
+            }
+            if let Some(body) = object.get("body") {
+                if let Some(message) = find_error_message(body, depth + 1) {
+                    return Some(message);
+                }
+            }
+            object.values().find_map(|child| find_error_message(child, depth + 1))
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_error_message(item, depth + 1)),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .and_then(|nested| find_error_message(&nested, depth + 1))
+                .or_else(|| Some(trimmed.to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn find_error_type(value: &Value, depth: usize) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    match value {
+        Value::Object(object) => {
+            if let Some(error) = object.get("error") {
+                if let Some(kind) = find_error_type(error, depth + 1) {
+                    return Some(kind);
+                }
+            }
+            for key in ["type", "_tag", "name", "code", "kind"] {
+                if let Some(text) = object.get(key).and_then(Value::as_str) {
+                    let lower = text.to_ascii_lowercase();
+                    if !text.is_empty() && lower != "unknown" && lower != "error" {
+                        return Some(text.to_string());
+                    }
+                }
+            }
+            object.values().find_map(|child| find_error_type(child, depth + 1))
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_error_type(item, depth + 1)),
+        Value::String(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|nested| find_error_type(&nested, depth + 1)),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_cli_error(line: &str, parsed: Option<&Value>) -> Option<CliErrorInfo> {
+    let kind = parsed.and_then(|value| object_text(value, &["type", "event", "kind"])).unwrap_or("");
+    let is_structured_error = parsed.is_some_and(|value| {
+        kind.eq_ignore_ascii_case("error")
+            || kind == "session.error"
+            || kind == "session.execution.failed"
+            || kind == "session.retry.scheduled"
             || value.get("error").is_some()
+            || value.get("retryAfterMs").is_some()
     });
-    if !is_quota_error && !is_structured_error {
-        return;
+    if parsed.is_some() && !is_structured_error {
+        return None;
+    }
+    let quota_ish = is_quota_text(line);
+    if !is_structured_error && !(quota_ish && line.to_ascii_lowercase().starts_with("error")) {
+        return None;
     }
 
-    fn find_retry_after_ms(value: &Value, depth: usize) -> Option<u64> {
-        if depth > 12 {
-            return None;
-        }
-        match value {
-            Value::Object(object) => {
-                for (key, child) in object {
-                    if key.eq_ignore_ascii_case("retryAfterMs") || key.eq_ignore_ascii_case("retry_after_ms") {
-                        if let Some(milliseconds) = child.as_u64() {
-                            return Some(milliseconds);
-                        }
-                        if let Some(milliseconds) = child.as_str().and_then(|text| text.parse().ok()) {
-                            return Some(milliseconds);
-                        }
-                    }
-                    if let Some(milliseconds) = find_retry_after_ms(child, depth + 1) {
-                        return Some(milliseconds);
-                    }
-                }
-                None
-            }
-            Value::Array(items) => items.iter().find_map(|item| find_retry_after_ms(item, depth + 1)),
-            Value::String(text) => serde_json::from_str::<Value>(text).ok().and_then(|value| find_retry_after_ms(&value, depth + 1)),
-            _ => None,
-        }
-    }
-
-    fn find_error_message(value: &Value, depth: usize) -> Option<String> {
-        if depth > 12 {
-            return None;
-        }
-        match value {
-            Value::Object(object) => {
-                if let Some(error) = object.get("error") {
-                    if let Some(message) = find_error_message(error, depth + 1) {
-                        return Some(message);
-                    }
-                }
-                if let Some(body) = object.get("body") {
-                    if let Some(message) = find_error_message(body, depth + 1) {
-                        return Some(message);
-                    }
-                }
-                if let Some(message) = object.get("message").and_then(Value::as_str) {
-                    let lower = message.to_ascii_lowercase();
-                    if lower.contains("free usage limit") || lower.contains("quota") || lower.contains("rate limit") || lower.contains("limit reached") {
-                        return Some(message.to_string());
-                    }
-                }
-                if let Some(nested) = object.values().find_map(|child| find_error_message(child, depth + 1)) {
-                    return Some(nested);
-                }
-                object.get("message").and_then(Value::as_str).map(str::to_string)
-            }
-            Value::Array(items) => items.iter().find_map(|item| find_error_message(item, depth + 1)),
-            Value::String(text) => serde_json::from_str::<Value>(text).ok().and_then(|value| find_error_message(&value, depth + 1)),
-            _ => None,
-        }
-    }
-
-    let retry_after_ms = parsed.as_ref().and_then(|value| find_retry_after_ms(value, 0));
+    let now = now_ms();
     let detail = parsed
-        .as_ref()
         .and_then(|value| find_error_message(value, 0))
-        .unwrap_or_else(|| line.chars().take(500).collect());
+        .unwrap_or_else(|| line.trim().to_string());
+    let detail: String = detail.chars().take(1400).collect();
+    let error_type = parsed.and_then(|value| find_error_type(value, 0));
+    let retry_at_ms = parsed
+        .and_then(|value| find_retry_at(value, 0, now))
+        .or_else(|| parse_reset_time_from_text(&detail, now));
+    let is_quota_error = quota_ish
+        || is_quota_text(&detail)
+        || error_type
+            .as_ref()
+            .is_some_and(|kind| is_quota_text(kind));
+
+    Some(CliErrorInfo {
+        detail: if detail.is_empty() { line.chars().take(500).collect() } else { detail },
+        is_quota_error,
+        retry_at_ms,
+        error_type,
+    })
+}
+
+pub(crate) fn emit_cli_error(app: &AppHandle, session_id: &str, engine: &str, line: &str) {
+    let parsed = serde_json::from_str::<Value>(line).ok();
+    let Some(info) = parse_cli_error(line, parsed.as_ref()) else {
+        return;
+    };
+    let now = now_ms();
     emit_stream(
         app,
         json!({
             "type": "cli_error",
             "sessionId": session_id,
             "engine": engine,
-            "detail": detail,
-            "retryAfterMs": retry_after_ms,
-            "isQuotaError": is_quota_error,
-            "errorType": parsed.as_ref().and_then(|value| value.get("error")).and_then(|error| error.get("type")).and_then(Value::as_str),
+            "detail": info.detail,
+            "retryAfterMs": info.retry_at_ms.map(|at| at.saturating_sub(now)),
+            "retryAt": info.retry_at_ms,
+            "isQuotaError": info.is_quota_error,
+            "errorType": info.error_type,
         }),
     );
 }
 
-fn resolve_cli(input: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_cli(input: &str) -> Result<PathBuf, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("CLI path is empty. Set it in Settings.".into());
@@ -248,9 +482,53 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn parses_structured_quota_error_with_retry_after_ms() {
+        let line = r#"{"type":"error","timestamp":1780384623,"sessionID":"ses_1","error":{"type":"unknown","message":"Quota exhausted. Resets at 2026-12-28T10:00:00Z. Check your account billing and usage limits.","retryAfterMs":3600000}}"#;
+        let parsed = serde_json::from_str::<Value>(line).ok();
+        let info = parse_cli_error(line, parsed.as_ref()).expect("should parse error");
+        assert!(info.is_quota_error);
+        assert_eq!(info.error_type, None);
+        assert!(info.detail.contains("Quota exhausted"));
+        assert!(info.retry_at_ms.is_some());
+    }
+
+    #[test]
+    fn parses_reset_time_from_error_message() {
+        let line = r#"{"type":"error","error":{"type":"unknown","message":"Quota exhausted. Resets at 07:30. Check your plan."}}"#;
+        let parsed = serde_json::from_str::<Value>(line).ok();
+        let info = parse_cli_error(line, parsed.as_ref()).expect("should parse error");
+        assert!(info.is_quota_error);
+        assert!(info.retry_at_ms.is_some());
+    }
+
+    #[test]
+    fn parses_plain_text_quota_error() {
+        let line = "Error: Free usage limit reached. Try again in 2h 15m";
+        let info = parse_cli_error(line, None).expect("should parse plain text error");
+        assert!(info.is_quota_error);
+        assert!(info.retry_at_ms.is_some());
+    }
+
+    #[test]
+    fn ignores_normal_text_events() {
+        let line = r#"{"type":"text","text":"We hit the usage limit in the code"}"#;
+        let parsed = serde_json::from_str::<Value>(line).ok();
+        assert!(parse_cli_error(line, parsed.as_ref()).is_none());
+    }
+
+    #[test]
+    fn extracts_meaningful_error_type() {
+        let line = r#"{"type":"error","error":{"type":"RateLimit","message":"Too many requests"}}"#;
+        let parsed = serde_json::from_str::<Value>(line).ok();
+        let info = parse_cli_error(line, parsed.as_ref()).expect("should parse error");
+        assert!(info.is_quota_error);
+        assert_eq!(info.error_type.as_deref(), Some("RateLimit"));
+    }
 }
 
-fn base_command(program: &Path, args: &[OsString]) -> Command {
+pub(crate) fn base_command(program: &Path, args: &[OsString]) -> Command {
     let extension = program
         .extension()
         .and_then(|value| value.to_str())
@@ -303,12 +581,12 @@ fn cmd_quote(value: &str) -> String {
     format!("\"{}\"", escaped.replace('"', "\\\""))
 }
 
-fn object_text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+pub(crate) fn object_text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_str))
 }
 
-fn number_at(value: &Value, keys: &[&str]) -> Option<u64> {
+pub(crate) fn number_at(value: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_u64))
 }
@@ -533,6 +811,20 @@ pub async fn send_prompt(
     } else {
         "muse"
     };
+    if engine == "opencode" && mode != "custom_local" {
+        return opencode_server::start_prompt(
+            &app,
+            &state,
+            &session_id,
+            cli_session_id,
+            &workspace,
+            &prompt,
+            &attachments,
+            &open_code_configured_model,
+            &open_code_cli_path,
+        )
+        .await;
+    }
     let program = resolve_cli(if engine == "opencode" {
         &open_code_cli_path
     } else {
@@ -577,7 +869,7 @@ pub async fn send_prompt(
         command_args.extend(["--prompt-file".into(), prompt_path.as_os_str().to_owned()]);
         cleanup_prompt_file = Some(prompt_path);
     } else {
-        command_args.extend(["run".into(), "--format".into(), "json".into()]);
+        command_args.extend(["run".into(), "--format".into(), "json".into(), "--auto".into()]);
         if mode != "custom_local" && !open_code_configured_model.trim().is_empty() {
             command_args.extend(["--model".into(), open_code_configured_model.trim().into()]);
         }
@@ -755,6 +1047,8 @@ async fn start_run(
         let mut stopped = false;
         let mut stdout_done = false;
         let mut stderr_done = false;
+        let mut saw_cli_error = false;
+        let mut recent_output: Vec<String> = Vec::new();
         let exit_status;
         loop {
             if stdout_done && stderr_done {
@@ -763,14 +1057,30 @@ async fn start_run(
             }
             tokio::select! {
                 result = out_lines.next_line(), if !stdout_done => match result {
-                    Ok(Some(line)) => map_cli_event(&app_for_task, &state_for_task, &session_for_task, &message_for_task, &engine_for_task, &line, &mut tokens, &mut cost),
+                    Ok(Some(line)) => {
+                        if parse_cli_error(&line, serde_json::from_str(&line).ok().as_ref()).is_some() {
+                            saw_cli_error = true;
+                        }
+                        if !line.trim().is_empty() {
+                            recent_output.push(line.clone());
+                            if recent_output.len() > 6 { recent_output.remove(0); }
+                        }
+                        map_cli_event(&app_for_task, &state_for_task, &session_for_task, &message_for_task, &engine_for_task, &line, &mut tokens, &mut cost);
+                    },
                     Ok(None) => stdout_done = true,
                     Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stdout_done = true; }
                 },
                 result = err_lines.next_line(), if !stderr_done => match result {
                     Ok(Some(line)) => {
+                        if parse_cli_error(&line, serde_json::from_str(&line).ok().as_ref()).is_some() {
+                            saw_cli_error = true;
+                        }
                         emit_cli_error(&app_for_task, &session_for_task, &engine_for_task, &line);
                         emit_raw(&app_for_task, &session_for_task, &engine_for_task, "stderr", &line);
+                        if !line.trim().is_empty() {
+                            recent_output.push(line.clone());
+                            if recent_output.len() > 6 { recent_output.remove(0); }
+                        }
                     },
                     Ok(None) => stderr_done = true,
                     Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stderr_done = true; }
@@ -787,13 +1097,33 @@ async fn start_run(
         }
         if let Some(status) = exit_status {
             if !status.success() && !stopped {
+                let raw_status = format!("CLI exited with status {status}");
                 emit_raw(
                     &app_for_task,
                     &session_for_task,
                     &engine_for_task,
                     "error",
-                    &format!("CLI exited with status {status}"),
+                    &raw_status,
                 );
+                if !saw_cli_error {
+                    let detail = recent_output
+                        .last()
+                        .map(|line| format!("{raw_status}\n{line}"))
+                        .unwrap_or(raw_status);
+                    emit_stream(
+                        &app_for_task,
+                        json!({
+                            "type": "cli_error",
+                            "sessionId": session_for_task,
+                            "engine": engine_for_task,
+                            "detail": detail,
+                            "retryAfterMs": Value::Null,
+                            "retryAt": Value::Null,
+                            "isQuotaError": false,
+                            "errorType": Value::Null,
+                        }),
+                    );
+                }
             }
         }
         emit_stream(
@@ -826,7 +1156,39 @@ pub async fn stop_execution(
     if let Some(sender) = state.runs.lock().await.get(&session_id) {
         let _ = sender.send(true);
     }
+    let (workspace, cli_session_id) = {
+        let servers = state.opencode_servers.lock().await;
+        (
+            servers.ui_to_workspace.get(&session_id).cloned(),
+            servers.ui_to_cli.get(&session_id).cloned(),
+        )
+    };
+    if let (Some(workspace), Some(cli_session_id)) = (workspace, cli_session_id) {
+        let _ = opencode_server::interrupt(&state, &workspace, &cli_session_id).await;
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn respond_interactive(
+    state: State<'_, AgentState>,
+    workspace: String,
+    cli_session_id: String,
+    request_id: String,
+    kind: String,
+    decision: Option<String>,
+    answer: Option<Value>,
+) -> Result<(), String> {
+    opencode_server::respond_interactive(
+        &state,
+        &workspace,
+        &cli_session_id,
+        &request_id,
+        &kind,
+        decision.as_deref(),
+        answer.as_ref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -935,7 +1297,7 @@ pub struct WorkspaceFileChange {
     diff: String,
 }
 
-fn read_workspace_changes(root: &Path) -> Result<Vec<WorkspaceFileChange>, String> {
+pub(crate) fn read_workspace_changes(root: &Path) -> Result<Vec<WorkspaceFileChange>, String> {
     let status = std::process::Command::new("git")
         .args([
             "-c",

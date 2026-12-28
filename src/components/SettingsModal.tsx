@@ -193,7 +193,9 @@ export function SettingsModal({
                 className="w-full rounded-lg border border-slate-700/60 bg-slate-950/75 px-3 py-2 font-mono text-[11.5px] text-slate-200 focus:border-emerald-400/60 focus:outline-none"
               />
               <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                OpenCode runs with its own CLI permissions. Prompts requiring interactive approval are not surfaced here.
+                {settings.language === 'vi'
+                  ? 'OpenCode chạy qua máy chủ cục bộ để hiển thị thẻ phê duyệt và các lựa chọn hỏi trực tiếp ngay trong giao diện này.'
+                  : 'OpenCode runs through a local server so permission requests and interactive choices appear directly in this UI.'}
               </p>
             </div>
 

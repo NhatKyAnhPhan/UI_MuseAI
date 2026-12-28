@@ -3,6 +3,7 @@ import { FileCode2, FolderGit2, Image as ImageIcon, Paperclip, Sparkles, Termina
 import { Composer } from './components/Composer';
 import { ExecutionLogAccordion } from './components/ExecutionLogAccordion';
 import { InspectorPanel } from './components/InspectorPanel';
+import { InteractiveRequestCard } from './components/InteractiveRequestCard';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { MuseLogo } from './components/MuseLogo';
 import { SettingsModal } from './components/SettingsModal';
@@ -22,6 +23,7 @@ import {
   type AgentSettings,
   type ChatMessage,
   type ExecutionStatus,
+  type InteractiveRequest,
   type OpenCodeStatus,
   type RawLogEntry,
   type TokenUsage,
@@ -96,7 +98,16 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [quotaNotice, setQuotaNotice] = useState<{ sessionId: string; engine: AgentEngine; detail: string; retryAt: number | null; isQuotaError: boolean; errorType?: string | null } | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<{
+    sessionId: string;
+    engine: AgentEngine;
+    detail: string;
+    retryAt: number | null;
+    isQuotaError: boolean;
+    errorType?: string | null;
+  } | null>(null);
+  const [interactiveBySession, setInteractiveBySession] = useState<Record<string, InteractiveRequest[]>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const timelineEndRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -186,18 +197,53 @@ export default function App() {
           setOpenCodeStatus(event.status);
           break;
 
-        case 'cli_error':
+        case 'cli_error': {
+          const retryAt = typeof event.retryAt === 'number'
+            ? event.retryAt
+            : typeof event.retryAfterMs === 'number'
+              ? Date.now() + event.retryAfterMs
+              : null;
           setQuotaNotice({
             sessionId: event.sessionId,
             engine: event.engine,
             detail: event.detail,
-            retryAt: typeof event.retryAfterMs === 'number' ? Date.now() + event.retryAfterMs : null,
+            retryAt,
             isQuotaError: event.isQuotaError,
             errorType: event.errorType,
           });
-          showToast(event.isQuotaError
-            ? `${event.engine === 'muse' ? 'Muse' : 'OpenCode'} đã hết hạn mức token`
-            : `${event.engine === 'muse' ? 'Muse' : 'OpenCode'} gặp lỗi khi chạy`);
+          setNowTick(Date.now());
+          const lang = TRANSLATIONS[settings.language];
+          const firstLine = event.detail.split('\n').find((line) => line.trim())?.trim() ?? '';
+          const shortDetail = firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+          showToast(`${event.isQuotaError ? lang.errorToastQuota : lang.errorToastGeneric}${shortDetail ? ` · ${shortDetail}` : ''}`);
+          break;
+        }
+
+        case 'interactive_request': {
+          const incoming: InteractiveRequest = {
+            id: event.requestId,
+            sessionId: event.sessionId,
+            kind: event.kind,
+            title: event.title,
+            description: event.description,
+            action: event.action,
+            resources: event.resources,
+            fields: event.fields,
+          };
+          setInteractiveBySession((prev) => {
+            const existing = prev[event.sessionId] ?? [];
+            const next = [...existing.filter((item) => item.id !== incoming.id), incoming];
+            return { ...prev, [event.sessionId]: next };
+          });
+          setStatusBySession((prev) => ({ ...prev, [event.sessionId]: 'waiting_approval' }));
+          break;
+        }
+
+        case 'interactive_resolved':
+          setInteractiveBySession((prev) => ({
+            ...prev,
+            [event.sessionId]: (prev[event.sessionId] ?? []).filter((item) => item.id !== event.requestId),
+          }));
           break;
 
         case 'session_linked':
@@ -320,6 +366,13 @@ export default function App() {
   }, [settings.language, showToast]);
 
   useEffect(() => {
+    if (!quotaNotice?.retryAt) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [quotaNotice?.retryAt]);
+
+  useEffect(() => {
     if (!activeSessionId && sessions[0]) setActiveSessionId(sessions[0].id);
   }, [activeSessionId, sessions]);
 
@@ -437,6 +490,7 @@ export default function App() {
   const handleSendPrompt = async (prompt: string, attachments: string[] = []) => {
     if (!activeSession) return;
     setQuotaNotice(null);
+    setInteractiveBySession((prev) => ({ ...prev, [activeSession.id]: [] }));
     if (!activeSession.workspace) {
       showToast('Choose a project folder first.');
       return;
@@ -493,7 +547,44 @@ export default function App() {
 
   const handleStopExecution = async () => {
     if (!activeSession) return;
+    setInteractiveBySession((prev) => ({ ...prev, [activeSession.id]: [] }));
     await agentBridge.stopExecution(activeSession.id);
+  };
+
+  const handleInteractiveResponse = async (
+    request: InteractiveRequest,
+    response: { decision?: 'once' | 'always' | 'reject'; answer?: Record<string, string | number | boolean | string[]> },
+  ) => {
+    if (!activeSession) return;
+    const cliSessionId = activeSession.cliSessionId;
+    if (!cliSessionId) {
+      showToast('OpenCode session is not linked yet. Try sending the prompt again.');
+      return;
+    }
+    try {
+      await agentBridge.respondInteractive({
+        workspace: activeSession.workspace,
+        cliSessionId,
+        requestId: request.id,
+        kind: request.kind,
+        decision: response.decision,
+        answer: response.answer,
+      });
+      setInteractiveBySession((prev) => ({
+        ...prev,
+        [activeSession.id]: (prev[activeSession.id] ?? []).filter((item) => item.id !== request.id),
+      }));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleRetryLastPrompt = () => {
+    if (!activeSession || activeStatus !== 'idle') return;
+    const lastUserMessage = [...activeSession.messages].reverse().find((message) => message.role === 'user');
+    if (lastUserMessage) {
+      void handleSendPrompt(lastUserMessage.content, lastUserMessage.attachments ?? []);
+    }
   };
 
   const handleQuickAction = (action: 'usage' | 'git_status' | 'clear_cache') => {
@@ -539,6 +630,15 @@ export default function App() {
   const backdropClass =
     settings.glowIntensity === 'vivid' ? 'engine-backdrop-vivid' : 'engine-backdrop-subtle';
   const isMuse = activeEngine === 'muse';
+  const activeInteractive = activeSession
+    ? interactiveBySession[activeSession.id] ?? []
+    : [];
+  const remainingRetryMs = quotaNotice?.retryAt
+    ? Math.max(0, quotaNotice.retryAt - nowTick)
+    : 0;
+  const retryCountdown = remainingRetryMs >= 3_600_000
+    ? `${Math.floor(remainingRetryMs / 3_600_000)}h ${Math.floor((remainingRetryMs % 3_600_000) / 60_000)}m`
+    : `${Math.max(1, Math.ceil(remainingRetryMs / 60_000))}m`;
 
   return (
     <div
@@ -593,17 +693,53 @@ export default function App() {
           {quotaNotice?.sessionId === activeSession?.id && (
             <div role="alert" className="mx-4 mt-3 flex items-start gap-3 rounded-lg border border-rose-500/40 bg-rose-950/55 px-4 py-3 text-[12px] text-rose-100 shadow-lg sm:mx-6">
               <div className="min-w-0 flex-1">
-                <div className="font-semibold">{quotaNotice.isQuotaError
-                  ? (quotaNotice.engine === 'opencode' ? 'OpenCode đã hết hạn mức miễn phí / token' : 'Muse báo lỗi hạn mức token')
-                  : `${quotaNotice.engine === 'opencode' ? 'OpenCode' : 'Muse'} gặp lỗi${quotaNotice.errorType ? ` (${quotaNotice.errorType})` : ''}`}</div>
-                <div className="mt-1 break-words text-rose-200/85">{quotaNotice.detail}</div>
+                <div className="font-semibold">
+                  {quotaNotice.engine === 'opencode' ? 'OpenCode' : 'Muse'} ·{' '}
+                  {quotaNotice.isQuotaError ? t.errorQuotaTitle : t.errorGenericTitle}
+                  {quotaNotice.errorType && !quotaNotice.isQuotaError ? ` (${quotaNotice.errorType})` : ''}
+                </div>
+                <div className="mt-1 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-rose-200/90">
+                  {quotaNotice.detail}
+                </div>
                 {quotaNotice.retryAt && (
-                  <div className="mt-2 font-medium text-rose-100">
-                    Dự kiến khôi phục lúc {new Date(quotaNotice.retryAt).toLocaleString(settings.language === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}
+                  <div className="mt-2 font-medium text-amber-200">
+                    {remainingRetryMs > 0 ? (
+                      <>
+                        {t.errorRecoversAt}{' '}
+                        {new Date(quotaNotice.retryAt).toLocaleString(
+                          settings.language === 'vi' ? 'vi-VN' : 'en-US',
+                          { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' }
+                        )}{' '}
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px]">
+                          -{retryCountdown}
+                        </span>
+                      </>
+                    ) : (
+                      t.errorReadyToRetry
+                    )}
                   </div>
                 )}
+                {quotaNotice.isQuotaError && (
+                  <div className="mt-1.5 text-[11px] text-rose-200/70">{t.errorHintQuota}</div>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={activeStatus !== 'idle'}
+                    onClick={handleRetryLastPrompt}
+                    className="rounded border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11.5px] font-medium text-rose-100 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {t.retry}
+                  </button>
+                </div>
               </div>
-              <button type="button" onClick={() => setQuotaNotice(null)} className="shrink-0 rounded px-2 py-1 text-rose-200 hover:bg-rose-900/70">Đóng</button>
+              <button
+                type="button"
+                onClick={() => setQuotaNotice(null)}
+                className="shrink-0 rounded px-2 py-1 text-rose-200 hover:bg-rose-900/70"
+              >
+                {t.errorClose}
+              </button>
             </div>
           )}
           <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
@@ -751,6 +887,16 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {activeInteractive.map((request) => (
+            <InteractiveRequestCard
+              key={request.id}
+              request={request}
+              onSubmit={(response) => void handleInteractiveResponse(request, response)}
+              onCancel={() => void handleStopExecution()}
+              t={t}
+            />
+          ))}
 
           <Composer
             engine={activeEngine}
