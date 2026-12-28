@@ -13,6 +13,8 @@ fn main() {
             runtime::send_prompt,
             runtime::stop_execution,
             runtime::get_open_code_status,
+            runtime::open_code_auth_login,
+            runtime::list_open_code_models,
             runtime::muse_usage,
             runtime::git_status,
             runtime::get_workspace_changes,

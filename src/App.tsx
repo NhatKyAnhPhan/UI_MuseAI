@@ -96,6 +96,7 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<{ sessionId: string; engine: AgentEngine; detail: string; retryAt: number | null; isQuotaError: boolean; errorType?: string | null } | null>(null);
 
   const timelineEndRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -183,6 +184,20 @@ export default function App() {
 
         case 'opencode_status_updated':
           setOpenCodeStatus(event.status);
+          break;
+
+        case 'cli_error':
+          setQuotaNotice({
+            sessionId: event.sessionId,
+            engine: event.engine,
+            detail: event.detail,
+            retryAt: typeof event.retryAfterMs === 'number' ? Date.now() + event.retryAfterMs : null,
+            isQuotaError: event.isQuotaError,
+            errorType: event.errorType,
+          });
+          showToast(event.isQuotaError
+            ? `${event.engine === 'muse' ? 'Muse' : 'OpenCode'} đã hết hạn mức token`
+            : `${event.engine === 'muse' ? 'Muse' : 'OpenCode'} gặp lỗi khi chạy`);
           break;
 
         case 'session_linked':
@@ -302,7 +317,7 @@ export default function App() {
       unsubStream();
       unsubRaw();
     };
-  }, [settings.language]);
+  }, [settings.language, showToast]);
 
   useEffect(() => {
     if (!activeSessionId && sessions[0]) setActiveSessionId(sessions[0].id);
@@ -421,6 +436,7 @@ export default function App() {
 
   const handleSendPrompt = async (prompt: string, attachments: string[] = []) => {
     if (!activeSession) return;
+    setQuotaNotice(null);
     if (!activeSession.workspace) {
       showToast('Choose a project folder first.');
       return;
@@ -511,6 +527,15 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
 
+  const handleOpenCodeAuthLogin = async () => {
+    try {
+      await agentBridge.openCodeAuthLogin(settings.openCodeCliPath);
+      showToast(settings.language === 'vi' ? 'Đã mở cửa sổ đăng nhập OpenCode' : 'Opened OpenCode sign-in window');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const backdropClass =
     settings.glowIntensity === 'vivid' ? 'engine-backdrop-vivid' : 'engine-backdrop-subtle';
   const isMuse = activeEngine === 'muse';
@@ -528,6 +553,9 @@ export default function App() {
         onViewChange={setMainView}
         engine={activeEngine}
         onEngineChange={handleEngineChange}
+        openCodeModel={settings.openCodeConfiguredModel}
+        onOpenCodeModelChange={(model) => handleUpdateSettings({ openCodeConfiguredModel: model })}
+        openCodeCliPath={settings.openCodeCliPath}
         mode={activeMode}
         onModeChange={handleModeChange}
         usage={usage}
@@ -562,6 +590,22 @@ export default function App() {
         {/* Center Main Area: Chat and Workspace stay mounted (hidden when inactive) */}
         <div className="relative flex min-w-0 flex-1 flex-col">
         <main className={mainView === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          {quotaNotice?.sessionId === activeSession?.id && (
+            <div role="alert" className="mx-4 mt-3 flex items-start gap-3 rounded-lg border border-rose-500/40 bg-rose-950/55 px-4 py-3 text-[12px] text-rose-100 shadow-lg sm:mx-6">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold">{quotaNotice.isQuotaError
+                  ? (quotaNotice.engine === 'opencode' ? 'OpenCode đã hết hạn mức miễn phí / token' : 'Muse báo lỗi hạn mức token')
+                  : `${quotaNotice.engine === 'opencode' ? 'OpenCode' : 'Muse'} gặp lỗi${quotaNotice.errorType ? ` (${quotaNotice.errorType})` : ''}`}</div>
+                <div className="mt-1 break-words text-rose-200/85">{quotaNotice.detail}</div>
+                {quotaNotice.retryAt && (
+                  <div className="mt-2 font-medium text-rose-100">
+                    Dự kiến khôi phục lúc {new Date(quotaNotice.retryAt).toLocaleString(settings.language === 'vi' ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => setQuotaNotice(null)} className="shrink-0 rounded px-2 py-1 text-rose-200 hover:bg-rose-900/70">Đóng</button>
+            </div>
+          )}
           <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
             <div className="mx-auto max-w-4xl">
               {!activeSession || activeSession.messages.length === 0 ? (
@@ -758,7 +802,9 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        engine={activeEngine}
         onUpdate={handleUpdateSettings}
+        onOpenCodeAuthLogin={handleOpenCodeAuthLogin}
         onClose={() => setSettingsOpen(false)}
         t={t}
       />

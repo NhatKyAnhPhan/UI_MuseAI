@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Code2,
   Cpu,
@@ -34,6 +35,9 @@ interface TitlebarProps {
   onViewChange: (view: MainView) => void;
   engine: AgentEngine;
   onEngineChange: (engine: AgentEngine) => void;
+  openCodeModel: string;
+  onOpenCodeModelChange: (model: string) => void;
+  openCodeCliPath: string;
   mode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
   usage: TokenUsage | null;
@@ -56,6 +60,9 @@ export function Titlebar({
   onViewChange,
   engine,
   onEngineChange,
+  openCodeModel,
+  onOpenCodeModelChange,
+  openCodeCliPath,
   mode,
   onModeChange,
   usage,
@@ -75,6 +82,26 @@ export function Titlebar({
     : 'from-emerald-400/30 via-slate-400/30 to-emerald-400/20';
 
   const accentIconCls = isMuse ? 'text-cyan-300' : 'text-emerald-300';
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelLoadError, setModelLoadError] = useState<string | null>(null);
+  const [modelDraft, setModelDraft] = useState(openCodeModel);
+
+  const loadOpenCodeModels = async () => {
+    setIsLoadingModels(true);
+    setModelLoadError(null);
+    try {
+      const { agentBridge } = await import('../services/agentBridge');
+      const models = await agentBridge.listOpenCodeModels(openCodeCliPath, workspace);
+      setAvailableModels(models);
+      if (models.length === 0) setModelLoadError('OpenCode không trả về model nào. Kiểm tra đăng nhập provider bằng opencode auth list.');
+    } catch (error) {
+      setModelLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsLoadingModels(false);
+    }
+  };
 
   return (
     <header className="glass-panel relative z-20 flex h-12 shrink-0 items-center justify-between gap-2.5 border-b border-slate-700/35 px-3 select-none">
@@ -181,7 +208,7 @@ export function Titlebar({
 
       {/* Right: Status Widget + Engine Switcher + Mode Toggle + Settings + Inspector */}
       <div className="flex shrink-0 items-center gap-2">
-        {/* Dynamic Top Status Widget: Quota Bar (Muse) vs Active Model / Cost (OpenCode) */}
+        {/* CLI-reported usage for Muse and model/cost telemetry for OpenCode */}
         {isMuse ? (
           <button
             type="button"
@@ -270,6 +297,55 @@ export function Titlebar({
             <span>{t.openCodeEngine}</span>
           </button>
         </div>
+
+        {!isMuse && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => { const nextOpen = !modelPickerOpen; setModelPickerOpen(nextOpen); if (nextOpen) void loadOpenCodeModels(); }}
+              aria-expanded={modelPickerOpen}
+              title="Chọn model OpenCode"
+              className="inline-flex max-w-44 items-center gap-1.5 rounded-md border border-emerald-500/30 bg-slate-950/70 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:border-emerald-400/60 hover:bg-slate-800/70"
+            >
+              <Cpu className="h-3 w-3 shrink-0" />
+              <span className="truncate">{openCodeModel || 'Chọn model'}</span>
+            </button>
+            {modelPickerOpen && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-lg border border-emerald-500/30 bg-slate-950 p-3 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-medium text-slate-300">Chọn model OpenCode</div>
+                  <button type="button" onClick={() => void loadOpenCodeModels()} disabled={isLoadingModels} className="text-[10px] text-emerald-300 hover:text-emerald-100 disabled:opacity-50">{isLoadingModels ? 'Đang tải…' : 'Làm mới'}</button>
+                </div>
+                <div className="max-h-72 space-y-1 overflow-y-auto">
+                  {availableModels.map((model) => (
+                    <button key={model} type="button" onClick={() => { onOpenCodeModelChange(model); setModelPickerOpen(false); }} className={`block w-full truncate rounded px-2.5 py-2 text-left font-mono text-[11px] hover:bg-emerald-500/15 ${openCodeModel === model ? 'bg-emerald-500/10 text-emerald-200' : 'text-slate-300'}`}>{model}</button>
+                  ))}
+                  {isLoadingModels && <div className="px-2 py-3 text-[11px] text-slate-400">Đang tải danh sách model…</div>}
+                  {!isLoadingModels && modelLoadError && <div className="whitespace-pre-wrap px-2 py-2 text-[10.5px] leading-relaxed text-rose-300">{modelLoadError}</div>}
+                </div>
+                <button type="button" onClick={() => { onOpenCodeModelChange(''); setModelPickerOpen(false); }} className="mt-2 w-full rounded border border-slate-700 px-2 py-1.5 text-[10.5px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">Dùng model mặc định OpenCode</button>
+              </div>
+            )}
+            {false && modelPickerOpen && (
+              <div className="hidden absolute right-0 top-full z-40 mt-2 w-72 rounded-lg border border-emerald-500/30 bg-slate-950 p-3 shadow-2xl">
+                <label htmlFor="titlebar-opencode-model" className="mb-1.5 block text-[11px] font-medium text-slate-300">OpenCode model</label>
+                <input
+                  id="titlebar-opencode-model"
+                  autoFocus
+                  value={modelDraft}
+                  onChange={(event) => setModelDraft(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') { onOpenCodeModelChange(modelDraft.trim()); setModelPickerOpen(false); } if (event.key === 'Escape') setModelPickerOpen(false); }}
+                  placeholder="provider/model, e.g. opencode/..."
+                  className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-[11px] text-slate-100 outline-none focus:border-emerald-400"
+                />
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-500">Để trống để dùng model mặc định</span>
+                  <button type="button" onClick={() => { onOpenCodeModelChange(modelDraft.trim()); setModelPickerOpen(false); }} className="rounded bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30">Áp dụng</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Engine-Aware Mode Segmented Toggle */}
         <div

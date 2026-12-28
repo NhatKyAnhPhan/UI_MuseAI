@@ -107,6 +107,7 @@ export interface AgentSettings {
   openCodeCliPath: string;
   openCodeEndpoint: string;
   openCodeModel: string;
+  openCodeConfiguredModel: string;
 }
 
 export type StreamEvent =
@@ -117,6 +118,7 @@ export type StreamEvent =
   | { type: 'log_step'; sessionId: string; messageId: string; step: ExecutionLogStep }
   | { type: 'files_updated'; sessionId: string; files: ModifiedFile[] }
   | { type: 'opencode_status_updated'; status: OpenCodeStatus }
+  | { type: 'cli_error'; sessionId: string; engine: AgentEngine; detail: string; retryAfterMs?: number; isQuotaError: boolean; errorType?: string | null }
   | { type: 'message_complete'; sessionId: string; messageId: string; tokensUsed: number; costUsd?: number; stopped?: boolean }
   | { type: 'status_changed'; sessionId: string; status: ExecutionStatus };
 
@@ -131,6 +133,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   openCodeCliPath: 'opencode',
   openCodeEndpoint: '',
   openCodeModel: '',
+  openCodeConfiguredModel: '',
 };
 
 export const MODE_OPTIONS: Record<AgentEngine, Array<{ id: AgentMode; label: string; shortLabel: string }>> = {
@@ -272,6 +275,7 @@ export const agentBridge = {
       openCodeCliPath: settings.openCodeCliPath,
       openCodeEndpoint: settings.openCodeEndpoint,
       openCodeModel: settings.openCodeModel,
+      openCodeConfiguredModel: settings.openCodeConfiguredModel,
     });
   },
 
@@ -281,6 +285,14 @@ export const agentBridge = {
 
   async getOpenCodeStatus(): Promise<OpenCodeStatus> {
     return invoke('get_open_code_status');
+  },
+
+  async openCodeAuthLogin(openCodeCliPath: string): Promise<void> {
+    return invoke('open_code_auth_login', { openCodeCliPath });
+  },
+
+  async listOpenCodeModels(openCodeCliPath: string, workspace: string): Promise<string[]> {
+    return invoke('list_open_code_models', { openCodeCliPath, workspace });
   },
 
   async getMuseUsage(museCliPath: string, workspace: string): Promise<string> {

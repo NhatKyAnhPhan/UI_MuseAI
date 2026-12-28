@@ -61,6 +61,103 @@ fn emit_raw(app: &AppHandle, session_id: &str, engine: &str, level: &str, payloa
     );
 }
 
+fn emit_cli_error(app: &AppHandle, session_id: &str, engine: &str, line: &str) {
+    let lower = line.to_ascii_lowercase();
+    let is_quota_error = [
+        "quota", "free-limit", "limit reached", "token limit", "usage limit", "rate limit",
+        "out of tokens", "no tokens remaining", "exhausted", "insufficient credits",
+        "out of credits", "no credits", "billing", "payment required", "http 429", "status 429",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    let parsed = serde_json::from_str::<Value>(line).ok();
+    let is_structured_error = parsed.as_ref().is_some_and(|value| {
+        object_text(value, &["type", "event", "kind"]).is_some_and(|kind| kind.eq_ignore_ascii_case("error"))
+            || value.get("error").is_some()
+    });
+    if !is_quota_error && !is_structured_error {
+        return;
+    }
+
+    fn find_retry_after_ms(value: &Value, depth: usize) -> Option<u64> {
+        if depth > 12 {
+            return None;
+        }
+        match value {
+            Value::Object(object) => {
+                for (key, child) in object {
+                    if key.eq_ignore_ascii_case("retryAfterMs") || key.eq_ignore_ascii_case("retry_after_ms") {
+                        if let Some(milliseconds) = child.as_u64() {
+                            return Some(milliseconds);
+                        }
+                        if let Some(milliseconds) = child.as_str().and_then(|text| text.parse().ok()) {
+                            return Some(milliseconds);
+                        }
+                    }
+                    if let Some(milliseconds) = find_retry_after_ms(child, depth + 1) {
+                        return Some(milliseconds);
+                    }
+                }
+                None
+            }
+            Value::Array(items) => items.iter().find_map(|item| find_retry_after_ms(item, depth + 1)),
+            Value::String(text) => serde_json::from_str::<Value>(text).ok().and_then(|value| find_retry_after_ms(&value, depth + 1)),
+            _ => None,
+        }
+    }
+
+    fn find_error_message(value: &Value, depth: usize) -> Option<String> {
+        if depth > 12 {
+            return None;
+        }
+        match value {
+            Value::Object(object) => {
+                if let Some(error) = object.get("error") {
+                    if let Some(message) = find_error_message(error, depth + 1) {
+                        return Some(message);
+                    }
+                }
+                if let Some(body) = object.get("body") {
+                    if let Some(message) = find_error_message(body, depth + 1) {
+                        return Some(message);
+                    }
+                }
+                if let Some(message) = object.get("message").and_then(Value::as_str) {
+                    let lower = message.to_ascii_lowercase();
+                    if lower.contains("free usage limit") || lower.contains("quota") || lower.contains("rate limit") || lower.contains("limit reached") {
+                        return Some(message.to_string());
+                    }
+                }
+                if let Some(nested) = object.values().find_map(|child| find_error_message(child, depth + 1)) {
+                    return Some(nested);
+                }
+                object.get("message").and_then(Value::as_str).map(str::to_string)
+            }
+            Value::Array(items) => items.iter().find_map(|item| find_error_message(item, depth + 1)),
+            Value::String(text) => serde_json::from_str::<Value>(text).ok().and_then(|value| find_error_message(&value, depth + 1)),
+            _ => None,
+        }
+    }
+
+    let retry_after_ms = parsed.as_ref().and_then(|value| find_retry_after_ms(value, 0));
+    let detail = parsed
+        .as_ref()
+        .and_then(|value| find_error_message(value, 0))
+        .unwrap_or_else(|| line.chars().take(500).collect());
+    emit_stream(
+        app,
+        json!({
+            "type": "cli_error",
+            "sessionId": session_id,
+            "engine": engine,
+            "detail": detail,
+            "retryAfterMs": retry_after_ms,
+            "isQuotaError": is_quota_error,
+            "errorType": parsed.as_ref().and_then(|value| value.get("error")).and_then(|error| error.get("type")).and_then(Value::as_str),
+        }),
+    );
+}
+
 fn resolve_cli(input: &str) -> Result<PathBuf, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -226,6 +323,7 @@ fn map_cli_event(
     turn_tokens: &mut u64,
     turn_cost: &mut f64,
 ) {
+    emit_cli_error(app, session_id, engine, line);
     let parsed: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(_) => {
@@ -424,6 +522,7 @@ pub async fn send_prompt(
     open_code_cli_path: String,
     open_code_endpoint: String,
     open_code_model: String,
+    open_code_configured_model: String,
 ) -> Result<(), String> {
     let root = PathBuf::from(&workspace);
     if !root.is_dir() {
@@ -479,6 +578,9 @@ pub async fn send_prompt(
         cleanup_prompt_file = Some(prompt_path);
     } else {
         command_args.extend(["run".into(), "--format".into(), "json".into()]);
+        if mode != "custom_local" && !open_code_configured_model.trim().is_empty() {
+            command_args.extend(["--model".into(), open_code_configured_model.trim().into()]);
+        }
         if !cli_session_id.is_empty() {
             command_args.extend(["--session".into(), cli_session_id.clone().into()]);
         }
@@ -666,7 +768,10 @@ async fn start_run(
                     Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stdout_done = true; }
                 },
                 result = err_lines.next_line(), if !stderr_done => match result {
-                    Ok(Some(line)) => emit_raw(&app_for_task, &session_for_task, &engine_for_task, "stderr", &line),
+                    Ok(Some(line)) => {
+                        emit_cli_error(&app_for_task, &session_for_task, &engine_for_task, &line);
+                        emit_raw(&app_for_task, &session_for_task, &engine_for_task, "stderr", &line);
+                    },
                     Ok(None) => stderr_done = true,
                     Err(error) => { emit_raw(&app_for_task, &session_for_task, &engine_for_task, "error", &error.to_string()); stderr_done = true; }
                 },
@@ -727,6 +832,54 @@ pub async fn stop_execution(
 #[tauri::command]
 pub async fn get_open_code_status(state: State<'_, AgentState>) -> Result<Value, String> {
     Ok(state.open_code.lock().await.clone())
+}
+
+#[tauri::command]
+pub async fn open_code_auth_login(open_code_cli_path: String) -> Result<(), String> {
+    let program = resolve_cli(&open_code_cli_path)?;
+    let mut command = std::process::Command::new(program);
+    command.args(["auth", "login"]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x00000010); // CREATE_NEW_CONSOLE for OAuth prompts.
+    }
+    command
+        .spawn()
+        .map_err(|error| format!("Could not open OpenCode sign-in: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_open_code_models(open_code_cli_path: String, workspace: String) -> Result<Vec<String>, String> {
+    let program = resolve_cli(&open_code_cli_path)?;
+    let mut command = base_command(&program, &["models".into()]);
+    if !workspace.trim().is_empty() && Path::new(&workspace).is_dir() {
+        command.current_dir(&workspace);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = command.output().await.map_err(|error| format!("Could not load OpenCode models: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() { format!("OpenCode models exited with {}", output.status) } else { detail });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut models: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.split_whitespace()
+                .find(|part| part.contains('/') && !part.starts_with('/') && !part.ends_with('/'))
+                .unwrap_or(line)
+                .trim_matches(|character: char| matches!(character, '*' | '>' | '-' | '`' | '"' | '\''))
+                .to_string()
+        })
+        .filter(|line| line.contains('/') && !line.contains(':'))
+        .collect();
+    models.sort();
+    models.dedup();
+    Ok(models)
 }
 
 #[tauri::command]
