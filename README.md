@@ -2,6 +2,20 @@
 
 **Muse Studio** là ứng dụng desktop hỗ trợ làm việc với dự án phần mềm bằng AI. Ứng dụng kết hợp khung chat, công cụ xem và quản lý workspace, terminal cùng bảng theo dõi hoạt động trong một giao diện.
 
+## Ảnh giao diện
+
+### Chat và theo dõi hoạt động
+
+![Giao diện chat, phiên làm việc và bảng JSONL của Muse Studio](docs/screenshots/chat.png)
+
+### Workspace, trình xem mã nguồn và terminal
+
+![Giao diện workspace với cây tệp, trình soạn thảo và terminal](docs/screenshots/workspace.png)
+
+### Cài đặt và cấu hình OpenCode
+
+![Hộp thoại cài đặt ngôn ngữ, giao diện và OpenCode](docs/screenshots/settings.png)
+
 ## Tính năng
 
 - **Hai AI engine:** chuyển đổi giữa Meta Muse CLI và OpenCode CLI; chọn chế độ chạy và model theo engine.
