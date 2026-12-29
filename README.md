@@ -104,4 +104,4 @@ src-tauri/           Ứng dụng desktop và backend Rust
 
 ## Giấy phép
 
-Chưa có tệp giấy phép ở repository. Vui lòng liên hệ chủ dự án để xác nhận điều khoản sử dụng và phân phối.
+Đây là dự án cá nhân
