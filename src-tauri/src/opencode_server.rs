@@ -1,7 +1,7 @@
 use chrono::Utc;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
-use std::{collections::HashMap, ffi::OsString, net::TcpListener, process::Stdio, time::Duration};
+use std::{collections::HashMap, ffi::OsString, net::TcpListener, process::Stdio, time::{Duration, Instant}};
 use tauri::AppHandle;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -36,6 +36,9 @@ pub struct ActiveTurn {
     pub cost: f64,
     pub text_seen: HashMap<String, String>,
     pub waiting: bool,
+    pub pending_request_id: Option<String>,
+    pub pending_kind: Option<String>,
+    pub started_at: Instant,
 }
 
 #[derive(Default)]
@@ -166,6 +169,35 @@ async fn ensure_server(
             return Ok((server.port, server.password.clone()));
         }
     }
+    // The previous OpenCode server exited (crash, restart, or killed externally).
+    // Clear any in-flight turns bound to it so the UI cannot stay stuck on "running".
+    let stale_cli_ids: Vec<String> = servers
+        .turns
+        .iter()
+        .filter(|(_, turn)| {
+            servers.ui_to_workspace.get(&turn.ui_session_id).map(String::as_str) == Some(workspace)
+        })
+        .map(|(cli_id, _)| cli_id.clone())
+        .collect();
+    for cli_id in stale_cli_ids {
+        if let Some(turn) = servers.turns.remove(&cli_id) {
+            emit_stream(
+                app,
+                json!({
+                    "type": "message_complete",
+                    "sessionId": turn.ui_session_id,
+                    "messageId": turn.message_id,
+                    "tokensUsed": turn.tokens,
+                    "costUsd": if turn.cost > 0.0 { Some(turn.cost) } else { None },
+                    "stopped": true,
+                }),
+            );
+            emit_stream(
+                app,
+                json!({"type":"status_changed","sessionId":turn.ui_session_id,"status":"idle"}),
+            );
+        }
+    }
     servers.servers.remove(workspace);
 
     let port = pick_free_port()?;
@@ -263,31 +295,82 @@ async fn listen_events(app: AppHandle, state: AgentState, port: u16, password: S
             continue;
         }
         let mut buffer = String::new();
+        // Reconcile periodically: if a `session.idle` event is missed during a
+        // disconnect/reconnect, /api/session/active tells us the turn is over.
+        let mut reconcile = tokio::time::interval(Duration::from_secs(3));
+        reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let chunk = match response.chunk().await {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(_) => break,
-            };
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim_end_matches('\r').to_string();
-                buffer.drain(..pos + 1);
-                if let Some(payload) = line.strip_prefix("data:") {
-                    let payload = payload.trim();
-                    if payload.is_empty() || payload == "[DONE]" {
-                        continue;
+            tokio::select! {
+                chunk = response.chunk() => {
+                    let chunk = match chunk {
+                        Ok(Some(chunk)) => chunk,
+                        Ok(None) | Err(_) => break,
+                    };
+                    buffer.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(pos) = buffer.find('\n') {
+                        let line = buffer[..pos].trim_end_matches('\r').to_string();
+                        buffer.drain(..pos + 1);
+                        if let Some(payload) = line.strip_prefix("data:") {
+                            let payload = payload.trim();
+                            if payload.is_empty() || payload == "[DONE]" {
+                                continue;
+                            }
+                            if let Ok(event) = serde_json::from_str::<Value>(payload) {
+                                handle_event(&app, &state, event).await;
+                            }
+                        }
                     }
-                    if let Ok(event) = serde_json::from_str::<Value>(payload) {
-                        handle_event(&app, &state, event).await;
+                    if buffer.len() > 4 * 1024 * 1024 {
+                        buffer.clear();
                     }
                 }
-            }
-            if buffer.len() > 4 * 1024 * 1024 {
-                buffer.clear();
+                _ = reconcile.tick() => {
+                    reconcile_turns(&app, &state, port, &password, &client).await;
+                }
             }
         }
+        reconcile_turns(&app, &state, port, &password, &client).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+async fn reconcile_turns(app: &AppHandle, state: &AgentState, port: u16, password: &str, client: &Client) {
+    let Ok(response) = api_request(client, port, password, reqwest::Method::GET, "/api/session/active", None).await else {
+        return;
+    };
+    if !response.status().is_success() {
+        return;
+    }
+    let Ok(body) = response.json::<Value>().await else {
+        return;
+    };
+    let Some(active) = unwrap_data(body).as_object().map(|map| map.clone()) else {
+        return;
+    };
+    let inactive: Vec<String> = {
+        let servers = state.opencode_servers.lock().await;
+        servers
+            .turns
+            .iter()
+            .filter(|(cli_id, turn)| {
+                let belongs_to_server = servers
+                    .ui_to_workspace
+                    .get(&turn.ui_session_id)
+                    .is_some_and(|workspace| {
+                        servers
+                            .servers
+                            .get(workspace)
+                            .is_some_and(|instance| instance.port == port)
+                    });
+                belongs_to_server
+                    && !active.contains_key(*cli_id)
+                    && turn.started_at.elapsed() >= Duration::from_secs(3)
+            })
+            .map(|(cli_id, _)| cli_id.clone())
+            .collect()
+    };
+    for cli_id in inactive {
+        finish_turn(app, state, &cli_id, true, false).await;
     }
 }
 
@@ -304,9 +387,17 @@ async fn finish_turn(
     state: &AgentState,
     cli_session_id: &str,
     emit_complete: bool,
+    stopped: bool,
 ) {
     let mut servers = state.opencode_servers.lock().await;
     let Some(turn) = servers.turns.remove(cli_session_id) else {
+        if let Some(ui_session_id) = servers.cli_to_ui.get(cli_session_id).cloned() {
+            drop(servers);
+            emit_stream(
+                app,
+                json!({"type":"status_changed","sessionId":ui_session_id,"status":"idle"}),
+            );
+        }
         return;
     };
     let ui_session_id = turn.ui_session_id.clone();
@@ -325,7 +416,7 @@ async fn finish_turn(
                 "messageId": message_id,
                 "tokensUsed": tokens,
                 "costUsd": if cost > 0.0 { Some(cost) } else { None },
-                "stopped": false,
+                "stopped": stopped,
             }),
         );
     }
@@ -341,6 +432,19 @@ async fn finish_turn(
             );
         }
     }
+}
+
+/// Release the UI status for a CLI session even when OpenCode's interrupt was a
+/// no-op (already idle) or its `session.idle` event never reached us.
+pub async fn force_finish_turn(app: &AppHandle, state: &AgentState, cli_session_id: &str, stopped: bool) {
+    finish_turn(app, state, cli_session_id, true, stopped).await;
+}
+
+/// Returns the pending interactive request for a CLI session, if any.
+pub async fn pending_request(state: &AgentState, cli_session_id: &str) -> Option<(String, String)> {
+    let servers = state.opencode_servers.lock().await;
+    let turn = servers.turns.get(cli_session_id)?;
+    Some((turn.pending_request_id.clone()?, turn.pending_kind.clone()?))
 }
 
 async fn handle_event(app: &AppHandle, state: &AgentState, mut event: Value) {
@@ -486,36 +590,60 @@ async fn handle_event(app: &AppHandle, state: &AgentState, mut event: Value) {
             emit_raw(app, &ui_session_id, "opencode", "error", &line);
             emit_cli_error(app, &ui_session_id, "opencode", &line);
         }
+        "session.execution.interrupted" => {
+            finish_turn(app, state, &cli_id, true, true).await;
+        }
+        "session.execution.succeeded" => {
+            finish_turn(app, state, &cli_id, true, false).await;
+        }
         "session.status" => {
             if let Some(status) = data.get("status") {
-                if object_text(status, &["type"]) == Some("retry") {
-                    let line = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "RateLimit",
-                            "message": status.get("message").and_then(Value::as_str).unwrap_or("OpenCode is retrying after a provider limit."),
-                            "retryAfterMs": status.get("next").and_then(Value::as_u64),
-                        }
-                    })
-                    .to_string();
-                    emit_raw(app, &ui_session_id, "opencode", "warn", &line);
-                    emit_cli_error(app, &ui_session_id, "opencode", &line);
+                match object_text(status, &["type"]) {
+                    Some("idle") => {
+                        finish_turn(app, state, &cli_id, true, false).await;
+                    }
+                    Some("busy") => {
+                        emit_stream(
+                            app,
+                            json!({"type":"status_changed","sessionId":ui_session_id,"status":"running"}),
+                        );
+                    }
+                    Some("retry") => {
+                        let line = json!({
+                            "type": "error",
+                            "error": {
+                                "type": "RateLimit",
+                                "message": status.get("message").and_then(Value::as_str).unwrap_or("OpenCode is retrying after a provider limit."),
+                                "retryAfterMs": status.get("next").and_then(Value::as_u64),
+                            }
+                        })
+                        .to_string();
+                        emit_raw(app, &ui_session_id, "opencode", "warn", &line);
+                        emit_cli_error(app, &ui_session_id, "opencode", &line);
+                    }
+                    _ => {}
                 }
             }
         }
         "session.idle" => {
-            let servers = state.opencode_servers.lock().await;
-            let waiting = servers.turns.get(&cli_id).is_some_and(|turn| turn.waiting);
-            drop(servers);
-            if !waiting {
-                finish_turn(app, state, &cli_id, true).await;
+            // An idle session is never still waiting on a permission or form.
+            {
+                let mut servers = state.opencode_servers.lock().await;
+                if let Some(turn) = servers.turns.get_mut(&cli_id) {
+                    turn.waiting = false;
+                    turn.pending_request_id = None;
+                    turn.pending_kind = None;
+                }
             }
+            finish_turn(app, state, &cli_id, true, false).await;
         }
         "permission.asked" => {
             let request_id = object_text(&data, &["id", "requestID"]).unwrap_or("").to_string();
             let mut servers = state.opencode_servers.lock().await;
             if let Some(turn) = servers.turns.get_mut(&cli_id) {
                 turn.waiting = true;
+                turn.pending_request_id = Some(request_id.clone());
+                turn.pending_kind = Some("permission".to_string());
             }
             drop(servers);
             emit_stream(
@@ -553,6 +681,8 @@ async fn handle_event(app: &AppHandle, state: &AgentState, mut event: Value) {
             let mut servers = state.opencode_servers.lock().await;
             if let Some(turn) = servers.turns.get_mut(&cli_id) {
                 turn.waiting = true;
+                turn.pending_request_id = Some(request_id.clone());
+                turn.pending_kind = Some("form".to_string());
             }
             drop(servers);
             emit_stream(
@@ -602,6 +732,8 @@ async fn resolve_interactive(
         let mut servers = state.opencode_servers.lock().await;
         if let Some(turn) = servers.turns.get_mut(cli_id) {
             turn.waiting = false;
+            turn.pending_request_id = None;
+            turn.pending_kind = None;
         }
     }
     emit_stream(
@@ -611,10 +743,6 @@ async fn resolve_interactive(
             "sessionId": ui_session_id,
             "requestId": request_id,
         }),
-    );
-    emit_stream(
-        app,
-        json!({"type":"status_changed","sessionId":ui_session_id,"status":"running"}),
     );
 }
 
@@ -711,6 +839,9 @@ pub async fn start_prompt(
                 cost: 0.0,
                 text_seen: HashMap::new(),
                 waiting: false,
+                pending_request_id: None,
+                pending_kind: None,
+                started_at: Instant::now(),
             },
         );
     }
@@ -750,7 +881,7 @@ pub async fn start_prompt(
                 "opencode",
                 &json!({"type":"error","error":{"type":"RequestFailed","message":detail}}).to_string(),
             );
-            finish_turn(app, state, &cli_id, true).await;
+            finish_turn(app, state, &cli_id, true, false).await;
             Ok(())
         }
         Err(error) => {
@@ -760,7 +891,7 @@ pub async fn start_prompt(
                 "opencode",
                 &json!({"type":"error","error":{"type":"ServerUnavailable","message":error}}).to_string(),
             );
-            finish_turn(app, state, &cli_id, true).await;
+            finish_turn(app, state, &cli_id, true, false).await;
             Ok(())
         }
     }
@@ -830,11 +961,11 @@ pub async fn respond_interactive(
     }
 }
 
-pub async fn interrupt(state: &AgentState, workspace: &str, cli_session_id: &str) -> Result<(), String> {
+pub async fn interrupt(state: &AgentState, workspace: &str, cli_session_id: &str) -> Result<bool, String> {
     let (port, password, client) = {
         let servers = state.opencode_servers.lock().await;
         let Some(server) = servers.servers.get(workspace) else {
-            return Ok(());
+            return Ok(false);
         };
         (server.port, server.password.clone(), server.client.clone())
     };
@@ -848,7 +979,8 @@ pub async fn interrupt(state: &AgentState, workspace: &str, cli_session_id: &str
     )
     .await?;
     if response.status().is_success() {
-        Ok(())
+        let body = response.json::<Value>().await.unwrap_or(json!({}));
+        Ok(unwrap_data(body).get("interrupted").and_then(Value::as_bool).unwrap_or(false))
     } else {
         Err(response_detail(response).await)
     }

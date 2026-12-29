@@ -1150,6 +1150,7 @@ async fn start_run(
 
 #[tauri::command]
 pub async fn stop_execution(
+    app: AppHandle,
     state: State<'_, AgentState>,
     session_id: String,
 ) -> Result<(), String> {
@@ -1164,7 +1165,32 @@ pub async fn stop_execution(
         )
     };
     if let (Some(workspace), Some(cli_session_id)) = (workspace, cli_session_id) {
-        let _ = opencode_server::interrupt(&state, &workspace, &cli_session_id).await;
+        // Reject a pending permission first so OpenCode cannot stay blocked on it.
+        if let Some((request_id, kind)) = opencode_server::pending_request(&state, &cli_session_id).await {
+            if kind == "permission" {
+                let _ = opencode_server::respond_interactive(
+                    &state,
+                    &workspace,
+                    &cli_session_id,
+                    &request_id,
+                    "permission",
+                    Some("reject"),
+                    None,
+                )
+                .await;
+            }
+        }
+        if let Err(error) = opencode_server::interrupt(&state, &workspace, &cli_session_id).await {
+            emit_cli_error(
+                &app,
+                &session_id,
+                "opencode",
+                &json!({"type":"error","error":{"type":"InterruptFailed","message":error}}).to_string(),
+            );
+        }
+        // Always release the UI turn: interrupt is a no-op when the server is
+        // already idle, and its `session.idle` event may never arrive.
+        opencode_server::force_finish_turn(&app, &state, &cli_session_id, true).await;
     }
     Ok(())
 }

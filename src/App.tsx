@@ -547,8 +547,21 @@ export default function App() {
 
   const handleStopExecution = async () => {
     if (!activeSession) return;
-    setInteractiveBySession((prev) => ({ ...prev, [activeSession.id]: [] }));
-    await agentBridge.stopExecution(activeSession.id);
+    const sessionId = activeSession.id;
+    setInteractiveBySession((prev) => ({ ...prev, [sessionId]: [] }));
+    // Release the composer immediately so a missed `session.idle` event can never
+    // leave the stop button stuck or block further prompts.
+    setStatusBySession((prev) => ({ ...prev, [sessionId]: 'idle' }));
+    setSessions((prev) => prev.map((s) => s.id === sessionId ? {
+      ...s,
+      messages: s.messages.map((m) => m.isStreaming ? { ...m, isStreaming: false } : m),
+    } : s));
+    try {
+      await agentBridge.stopExecution(sessionId);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+      setStatusBySession((prev) => ({ ...prev, [sessionId]: 'idle' }));
+    }
   };
 
   const handleInteractiveResponse = async (
